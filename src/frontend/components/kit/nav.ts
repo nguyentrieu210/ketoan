@@ -19,7 +19,7 @@ export type NavItem = {
 export const NAV_ITEMS: NavItem[] = [
   { to: "/tong-quan", label: "Tổng quan", icon: LayoutDashboard, inList: false },
   { to: "/danh-muc/tai-khoan", label: "Danh mục", icon: ListTree },
-  { to: "/chung-tu", label: "Chứng từ", icon: ReceiptText, soon: true },
+  { to: "/chung-tu", label: "Chứng từ", icon: ReceiptText },
   { to: "/so-cai", label: "Sổ cái", icon: BookOpen, soon: true },
   { to: "/bao-cao", label: "Báo cáo", icon: BarChart3, soon: true },
 ];
