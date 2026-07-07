@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-table";
 import {
   Plus, RefreshCw, Search, Lock, Eye, BookCheck, Ban, ChevronLeft, ChevronRight, ReceiptText,
+  Send, Check, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/apiClient";
@@ -34,6 +35,77 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 
 const ALL = "__all__";
 const LIMIT = 20;
+
+/** Thông điệp tiếng Việt cho lỗi luồng duyệt (bổ sung ngoài format.ts). */
+const APPROVAL_ERROR_MESSAGES: Record<string, string> = {
+  APPROVAL_REQUIRED: "Chứng từ vượt ngưỡng — cần được duyệt trước khi ghi sổ.",
+  NOT_PENDING: "Chứng từ không ở trạng thái chờ duyệt.",
+  APPROVAL_ROLE_MISMATCH: "Bạn không phải người duyệt của cấp hiện hành.",
+  APPROVAL_RULE_NOT_FOUND: "Không tìm thấy quy tắc duyệt áp dụng.",
+  VOUCHER_NOT_DRAFT: "Chỉ gửi duyệt được chứng từ ở trạng thái nháp.",
+  VOUCHER_NOT_FOUND: "Không tìm thấy chứng từ.",
+};
+
+function approvalErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === "object" && "code" in err) {
+    const code = String((err as { code?: unknown }).code ?? "");
+    if (APPROVAL_ERROR_MESSAGES[code]) return APPROVAL_ERROR_MESSAGES[code];
+  }
+  return voucherErrorMessage(err, fallback);
+}
+
+/** Nút hành động theo trạng thái + quyền (dùng chung bảng desktop & card mobile). */
+function VoucherRowActions({
+  v, busy, canSubmit, canApprove, canPost, canCancel,
+  onSubmit, onApprove, onReject, onPost, onCancel,
+}: {
+  v: VoucherHeader;
+  busy: boolean;
+  canSubmit: boolean;
+  canApprove: boolean;
+  canPost: boolean;
+  canCancel: boolean;
+  onSubmit: (v: VoucherHeader) => void;
+  onApprove: (v: VoucherHeader) => void;
+  onReject: (v: VoucherHeader) => void;
+  onPost: (v: VoucherHeader) => void;
+  onCancel: (v: VoucherHeader) => void;
+}) {
+  return (
+    <>
+      {v.status === "draft" && canSubmit && (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => onSubmit(v)}>
+          <Send className="size-4" /> Gửi duyệt
+        </Button>
+      )}
+      {v.status === "draft" && canPost && (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => onPost(v)}>
+          <BookCheck className="size-4" /> Ghi sổ
+        </Button>
+      )}
+      {v.status === "pending_approval" && canApprove && (
+        <>
+          <Button variant="ghost" size="sm" className="text-success" disabled={busy} onClick={() => onApprove(v)}>
+            <Check className="size-4" /> Duyệt
+          </Button>
+          <Button variant="ghost" size="sm" className="text-danger" disabled={busy} onClick={() => onReject(v)}>
+            <X className="size-4" /> Từ chối
+          </Button>
+        </>
+      )}
+      {v.status === "approved" && canPost && (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={() => onPost(v)}>
+          <BookCheck className="size-4" /> Ghi sổ
+        </Button>
+      )}
+      {v.status === "posted" && canCancel && (
+        <Button variant="ghost" size="sm" className="text-danger" disabled={busy} onClick={() => onCancel(v)}>
+          <Ban className="size-4" /> Hủy
+        </Button>
+      )}
+    </>
+  );
+}
 
 /** Pill trạng thái (chấm tròn currentColor + nhãn) — doc 44 §0. */
 function StatusBadge({ status }: { status: string }) {
@@ -66,6 +138,8 @@ export default function VouchersPage() {
   const canCreate = can(perms, "Voucher", "create");
   const canPost = can(perms, "Voucher", "post");
   const canCancel = can(perms, "Voucher", "delete");
+  const canSubmit = can(perms, "Voucher", "update"); // gửi duyệt = quyền sửa (khớp backend)
+  const canApprove = can(perms, "Voucher", "approve");
 
   const [type, setType] = useState<string>(ALL);
   const [status, setStatus] = useState<string>(ALL);
@@ -75,6 +149,9 @@ export default function VouchersPage() {
   // Hủy chứng từ (posted): dialog nhập lý do.
   const [cancelTarget, setCancelTarget] = useState<VoucherHeader | null>(null);
   const [cancelReason, setCancelReason] = useState("");
+  // Từ chối duyệt (pending_approval): dialog nhập lý do.
+  const [rejectTarget, setRejectTarget] = useState<VoucherHeader | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const filtersActive = type !== ALL || status !== ALL || q.trim() !== "";
@@ -109,11 +186,67 @@ export default function VouchersPage() {
       toast.success("Đã ghi sổ chứng từ.");
       void qc.invalidateQueries({ queryKey: ["vouchers"] });
     } catch (e) {
-      toast.error(voucherErrorMessage(e, "Không ghi sổ được chứng từ."));
+      toast.error(approvalErrorMessage(e, "Không ghi sổ được chứng từ."));
     } finally {
       setBusyId(null);
     }
   }
+
+  /** Gửi duyệt: draft → pending_approval (nếu ≥ ngưỡng) hoặc giữ draft cho ghi thẳng. */
+  async function doSubmit(v: VoucherHeader) {
+    setBusyId(v.id);
+    try {
+      const res = await api.post<{ approval_required?: boolean }>(`/vouchers/${v.id}/submit`);
+      toast.success(res?.approval_required
+        ? "Đã gửi duyệt chứng từ."
+        : "Chứng từ dưới ngưỡng duyệt — có thể ghi sổ trực tiếp.");
+      void qc.invalidateQueries({ queryKey: ["vouchers"] });
+    } catch (e) {
+      toast.error(approvalErrorMessage(e, "Không gửi duyệt được chứng từ."));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  /** Duyệt 1 cấp: đủ cấp cuối → approved; còn cấp → vẫn pending. */
+  async function doApprove(v: VoucherHeader) {
+    setBusyId(v.id);
+    try {
+      const res = await api.post<{ fully_approved?: boolean }>(`/vouchers/${v.id}/approve`, {});
+      toast.success(res?.fully_approved
+        ? "Đã duyệt — chứng từ đủ cấp, có thể ghi sổ."
+        : "Đã duyệt cấp này. Chờ cấp tiếp theo.");
+      void qc.invalidateQueries({ queryKey: ["vouchers"] });
+    } catch (e) {
+      toast.error(approvalErrorMessage(e, "Không duyệt được chứng từ."));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  /** Từ chối (từ dialog): pending_approval → draft, kèm lý do. */
+  async function doReject() {
+    if (!rejectTarget) return;
+    if (!rejectReason.trim()) {
+      toast.error("Vui lòng nhập lý do từ chối.");
+      return;
+    }
+    setBusyId(rejectTarget.id);
+    try {
+      await api.post(`/vouchers/${rejectTarget.id}/reject`, { note: rejectReason.trim() });
+      toast.success("Đã từ chối — chứng từ trả về nháp.");
+      setRejectTarget(null);
+      setRejectReason("");
+      void qc.invalidateQueries({ queryKey: ["vouchers"] });
+    } catch (e) {
+      toast.error(approvalErrorMessage(e, "Không từ chối được chứng từ."));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function openReject(v: VoucherHeader) { setRejectTarget(v); setRejectReason(""); }
+  function openCancel(v: VoucherHeader) { setCancelTarget(v); setCancelReason(""); }
 
   async function doCancel() {
     if (!cancelTarget) return;
@@ -181,28 +314,30 @@ export default function VouchersPage() {
       header: () => <div className="text-right">Hành động</div>,
       cell: ({ row }) => {
         const v = row.original;
-        const busy = busyId === v.id;
         return (
           <div className="flex items-center justify-end gap-1">
             <Button variant="ghost" size="sm" onClick={() => navigate(`/chung-tu/${v.id}`)}>
               <Eye className="size-4" /> Xem
             </Button>
-            {v.status === "draft" && canPost && (
-              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void doPost(v)}>
-                <BookCheck className="size-4" /> Ghi sổ
-              </Button>
-            )}
-            {v.status === "posted" && canCancel && (
-              <Button variant="ghost" size="sm" className="text-danger" disabled={busy} onClick={() => { setCancelTarget(v); setCancelReason(""); }}>
-                <Ban className="size-4" /> Hủy
-              </Button>
-            )}
+            <VoucherRowActions
+              v={v}
+              busy={busyId === v.id}
+              canSubmit={canSubmit}
+              canApprove={canApprove}
+              canPost={canPost}
+              canCancel={canCancel}
+              onSubmit={(x) => void doSubmit(x)}
+              onApprove={(x) => void doApprove(x)}
+              onReject={openReject}
+              onPost={(x) => void doPost(x)}
+              onCancel={openCancel}
+            />
           </div>
         );
       },
-      size: 200,
+      size: 260,
     },
-  ], [navigate, page, busyId, canPost, canCancel]); // eslint-disable-line react-hooks/exhaustive-deps
+  ], [navigate, page, busyId, canSubmit, canApprove, canPost, canCancel]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const table = useReactTable({
     data: items,
@@ -300,18 +435,21 @@ export default function VouchersPage() {
                 <div className="mt-1.5 line-clamp-1 text-sm">{v.remarks || <span className="text-muted-foreground">—</span>}</div>
                 <div className="mt-2 flex items-center justify-between">
                   <span className="font-semibold tabular-nums">{formatMoney(v.total_debit)} đ</span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center justify-end gap-1">
                     <span className="mr-1 text-xs text-muted-foreground tabular-nums">{page * LIMIT + i + 1}</span>
-                    {v.status === "draft" && canPost && (
-                      <Button variant="ghost" size="sm" disabled={busyId === v.id} onClick={() => void doPost(v)}>
-                        <BookCheck className="size-4" /> Ghi sổ
-                      </Button>
-                    )}
-                    {v.status === "posted" && canCancel && (
-                      <Button variant="ghost" size="sm" className="text-danger" disabled={busyId === v.id} onClick={() => { setCancelTarget(v); setCancelReason(""); }}>
-                        <Ban className="size-4" /> Hủy
-                      </Button>
-                    )}
+                    <VoucherRowActions
+                      v={v}
+                      busy={busyId === v.id}
+                      canSubmit={canSubmit}
+                      canApprove={canApprove}
+                      canPost={canPost}
+                      canCancel={canCancel}
+                      onSubmit={(x) => void doSubmit(x)}
+                      onApprove={(x) => void doApprove(x)}
+                      onReject={openReject}
+                      onPost={(x) => void doPost(x)}
+                      onCancel={openCancel}
+                    />
                   </div>
                 </div>
               </Card>
@@ -384,6 +522,37 @@ export default function VouchersPage() {
               onClick={() => void doCancel()}
             >
               <Ban className="size-4" /> Xác nhận hủy
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog từ chối duyệt (trả về nháp) */}
+      <Dialog open={!!rejectTarget} onOpenChange={(o) => { if (!o) { setRejectTarget(null); setRejectReason(""); } }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Từ chối chứng từ {rejectTarget?.voucher_no ?? "(nháp)"}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">
+              Từ chối sẽ trả chứng từ về trạng thái nháp để chỉnh sửa. Vui lòng nhập lý do.
+            </p>
+            <Textarea
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="Lý do từ chối…"
+              rows={3}
+              autoFocus
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setRejectTarget(null); setRejectReason(""); }}>Đóng</Button>
+            <Button
+              variant="destructive"
+              disabled={!rejectReason.trim() || busyId === rejectTarget?.id}
+              onClick={() => void doReject()}
+            >
+              <X className="size-4" /> Xác nhận từ chối
             </Button>
           </DialogFooter>
         </DialogContent>

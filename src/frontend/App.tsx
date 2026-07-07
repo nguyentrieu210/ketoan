@@ -9,7 +9,14 @@ import DashboardPage from "@/screens/DashboardPage";
 import AccountsPage from "@/screens/AccountsPage";
 import VouchersPage from "@/screens/VouchersPage";
 import VoucherFormPage from "@/screens/VoucherFormPage";
-import PlaceholderPage from "@/screens/PlaceholderPage";
+import SoCaiPage from "@/screens/SoCaiPage";
+import BaoCaoPage from "@/screens/BaoCaoPage";
+import PeriodsPage from "@/screens/PeriodsPage";
+import AllocationPage from "@/screens/AllocationPage";
+import DanhMucHubPage from "@/screens/DanhMucHubPage";
+import PartiesPage from "@/screens/PartiesPage";
+import CompaniesPage from "@/screens/CompaniesPage";
+import OpeningBalancePage from "@/screens/OpeningBalancePage";
 
 export default function App() {
   const { user, ready } = useCurrentUser();
@@ -28,12 +35,18 @@ export default function App() {
       <Route path="/login" element={user ? <Navigate to="/tong-quan" replace /> : <LoginPage />} />
       <Route element={user ? <AppShell /> : <Navigate to="/login" replace />}>
         <Route path="/tong-quan" element={<DashboardPage />} />
+        <Route path="/danh-muc" element={<DanhMucHubPage />} />
         <Route path="/danh-muc/tai-khoan" element={<AccountsPage />} />
+        <Route path="/danh-muc/doi-tuong" element={<PartiesPage />} />
         <Route path="/chung-tu" element={<VouchersPage />} />
         <Route path="/chung-tu/moi" element={<VoucherFormPage />} />
         <Route path="/chung-tu/:id" element={<VoucherFormPage />} />
-        <Route path="/so-cai" element={<PlaceholderPage title="Sổ cái" />} />
-        <Route path="/bao-cao" element={<PlaceholderPage title="Báo cáo" />} />
+        <Route path="/ket-chuyen" element={<AllocationPage />} />
+        <Route path="/ky-ke-toan" element={<PeriodsPage />} />
+        <Route path="/so-du-ban-dau" element={<OpeningBalancePage />} />
+        <Route path="/so-cai" element={<SoCaiPage />} />
+        <Route path="/bao-cao" element={<BaoCaoPage />} />
+        <Route path="/cong-ty" element={<CompaniesPage />} />
         <Route path="/" element={<Navigate to="/tong-quan" replace />} />
         <Route path="*" element={<Navigate to="/tong-quan" replace />} />
       </Route>

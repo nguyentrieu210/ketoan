@@ -1,4 +1,7 @@
-import { LayoutDashboard, ListTree, ReceiptText, BookOpen, BarChart3, type LucideIcon } from "lucide-react";
+import {
+  LayoutDashboard, FolderTree, ReceiptText, BookOpen, BarChart3,
+  ArrowRightLeft, CalendarClock, Scale, Building2, type LucideIcon,
+} from "lucide-react";
 
 export type NavItem = {
   to: string;
@@ -18,10 +21,14 @@ export type NavItem = {
  */
 export const NAV_ITEMS: NavItem[] = [
   { to: "/tong-quan", label: "Tổng quan", icon: LayoutDashboard, inList: false },
-  { to: "/danh-muc/tai-khoan", label: "Danh mục", icon: ListTree },
+  { to: "/danh-muc", label: "Danh mục", icon: FolderTree },
   { to: "/chung-tu", label: "Chứng từ", icon: ReceiptText },
-  { to: "/so-cai", label: "Sổ cái", icon: BookOpen, soon: true },
-  { to: "/bao-cao", label: "Báo cáo", icon: BarChart3, soon: true },
+  { to: "/so-cai", label: "Sổ cái", icon: BookOpen },
+  { to: "/ket-chuyen", label: "Kết chuyển", icon: ArrowRightLeft },
+  { to: "/ky-ke-toan", label: "Kỳ & Khoá sổ", icon: CalendarClock },
+  { to: "/so-du-ban-dau", label: "Số dư đầu kỳ", icon: Scale },
+  { to: "/bao-cao", label: "Báo cáo", icon: BarChart3 },
+  { to: "/cong-ty", label: "Công ty", icon: Building2 },
 ];
 
 export function canSee(item: NavItem, roles: string[]): boolean {

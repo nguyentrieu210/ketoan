@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowLeft, Save, BookCheck, Lock, Loader2, Info } from "lucide-react";
+import { ArrowLeft, Save, BookCheck, Lock, Loader2, Info, Send, Check, X, History } from "lucide-react";
 import { api } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
 import { useAuthStore, can } from "@/stores/auth";
@@ -23,8 +23,37 @@ import { Textarea } from "@/components/ui/textarea";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 type AccountsResponse = { items: AccountOption[] };
+
+/** 1 lượt duyệt/từ chối (GET /vouchers/:id .approvals[] — nếu backend trả về). */
+type VoucherApproval = {
+  level: number;
+  approver_role: string;
+  approver_user_id: string;
+  action: string; // approve | reject
+  acted_at: string;
+  note: string | null;
+};
+
+/** Thông điệp tiếng Việt cho lỗi luồng duyệt (bổ sung ngoài format.ts). */
+const APPROVAL_ERROR_MESSAGES: Record<string, string> = {
+  APPROVAL_REQUIRED: "Chứng từ vượt ngưỡng — cần được duyệt trước khi ghi sổ.",
+  NOT_PENDING: "Chứng từ không ở trạng thái chờ duyệt.",
+  APPROVAL_ROLE_MISMATCH: "Bạn không phải người duyệt của cấp hiện hành.",
+  APPROVAL_RULE_NOT_FOUND: "Không tìm thấy quy tắc duyệt áp dụng.",
+  VOUCHER_NOT_DRAFT: "Chỉ gửi duyệt được chứng từ ở trạng thái nháp.",
+  VOUCHER_NOT_FOUND: "Không tìm thấy chứng từ.",
+};
+
+function approvalErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === "object" && "code" in err) {
+    const code = String((err as { code?: unknown }).code ?? "");
+    if (APPROVAL_ERROR_MESSAGES[code]) return APPROVAL_ERROR_MESSAGES[code];
+  }
+  return voucherErrorMessage(err, fallback);
+}
 
 function StatusBadge({ status }: { status: string }) {
   return (
@@ -56,6 +85,8 @@ export default function VoucherFormPage() {
   const perms = useAuthStore((s) => s.perms);
   const canPost = can(perms, "Voucher", "post");
   const canSave = can(perms, "Voucher", isNew ? "create" : "update");
+  const canSubmit = can(perms, "Voucher", "update"); // gửi duyệt = quyền sửa (khớp backend)
+  const canApprove = can(perms, "Voucher", "approve");
 
   // ---- Trạng thái form ----
   const typeFromQuery = searchParams.get("type");
@@ -71,6 +102,11 @@ export default function VoucherFormPage() {
   const [hydratedId, setHydratedId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [posting, setPosting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
 
   // ---- Tài khoản chọn được (is_group=0, active) cho picker ----
   const accountsQuery = useQuery({
@@ -104,6 +140,10 @@ export default function VoucherFormPage() {
 
   const sums = useMemo(() => sumJournal(lines), [lines]);
   const readonly = !isEditable(status);
+
+  // Timeline các cấp duyệt (chỉ khi backend có trả field approvals).
+  const approvals: VoucherApproval[] =
+    (detailQuery.data as (VoucherDetailResponse & { approvals?: VoucherApproval[] }) | undefined)?.approvals ?? [];
 
   // ---- Payload gửi backend ----
   function buildPayload(): VoucherWritePayload {
@@ -168,6 +208,70 @@ export default function VoucherFormPage() {
     }
   }
 
+  /** Gửi duyệt: lưu nháp mới nhất → submit. Backend định tuyến pending/giữ draft. */
+  async function onSubmit() {
+    const payload = buildPayload();
+    if (payload.lines.length === 0) { toast.error("Cần ít nhất 1 dòng có chọn tài khoản."); return; }
+    setSubmitting(true);
+    try {
+      const vid = await ensureSaved(payload);
+      setSavedId(vid);
+      const res = await api.post<{ item: VoucherHeader; approval_required?: boolean }>(`/vouchers/${vid}/submit`);
+      setStatus(res.item.status);
+      setVoucherNo(res.item.voucher_no);
+      setHydratedId(vid);
+      toast.success(res.approval_required
+        ? "Đã gửi duyệt chứng từ."
+        : "Chứng từ dưới ngưỡng duyệt — có thể ghi sổ trực tiếp.");
+      void qc.invalidateQueries({ queryKey: ["vouchers"] });
+      void qc.invalidateQueries({ queryKey: ["voucher", vid] });
+      if (isNew) navigate(`/chung-tu/${vid}`, { replace: true });
+    } catch (e) {
+      toast.error(approvalErrorMessage(e, "Không gửi duyệt được chứng từ."));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  /** Duyệt cấp hiện hành. Đủ cấp cuối → approved. */
+  async function onApprove() {
+    if (!savedId) return;
+    setApproving(true);
+    try {
+      const res = await api.post<{ item: VoucherHeader; fully_approved?: boolean }>(`/vouchers/${savedId}/approve`, {});
+      setStatus(res.item.status);
+      toast.success(res.fully_approved
+        ? "Đã duyệt — chứng từ đủ cấp, có thể ghi sổ."
+        : "Đã duyệt cấp này. Chờ cấp tiếp theo.");
+      void qc.invalidateQueries({ queryKey: ["vouchers"] });
+      void detailQuery.refetch();
+    } catch (e) {
+      toast.error(approvalErrorMessage(e, "Không duyệt được chứng từ."));
+    } finally {
+      setApproving(false);
+    }
+  }
+
+  /** Từ chối (note bắt buộc): pending_approval → draft. */
+  async function onReject() {
+    if (!savedId) return;
+    if (!rejectReason.trim()) { toast.error("Vui lòng nhập lý do từ chối."); return; }
+    setRejecting(true);
+    try {
+      const res = await api.post<{ item: VoucherHeader }>(`/vouchers/${savedId}/reject`, { note: rejectReason.trim() });
+      setStatus(res.item.status);
+      setRejectOpen(false);
+      setRejectReason("");
+      toast.success("Đã từ chối — chứng từ trả về nháp.");
+      void qc.invalidateQueries({ queryKey: ["vouchers"] });
+      void detailQuery.refetch();
+    } catch (e) {
+      toast.error(approvalErrorMessage(e, "Không từ chối được chứng từ."));
+    } finally {
+      setRejecting(false);
+    }
+  }
+
   // ---- Trạng thái tải (khi sửa) ----
   const loadState: ViewState | null = id
     ? detailQuery.isLoading && hydratedId !== id
@@ -177,7 +281,15 @@ export default function VoucherFormPage() {
         : null
     : null;
 
-  const busy = saving || posting;
+  const busy = saving || posting || submitting || approving || rejecting;
+
+  // Nút hành động theo trạng thái (state machine: draft→pending→approved→posted).
+  const isDraft = status === "draft";
+  const isPending = status === "pending_approval";
+  const isApproved = status === "approved";
+  const showApproveActions = isPending && canApprove;   // Duyệt / Từ chối
+  const showPostApproved = isApproved && canPost;       // Ghi sổ khi đã duyệt
+  const showBackOnly = !isDraft && !showApproveActions && !showPostApproved;
 
   const header = (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -213,8 +325,8 @@ export default function VoucherFormPage() {
           <span>
             {status === "posted" && "Chứng từ đã ghi sổ — chỉ xem. Muốn sửa hãy hủy (sinh bút toán đảo) rồi lập lại."}
             {status === "cancelled" && "Chứng từ đã hủy — chỉ xem."}
-            {status === "pending_approval" && "Chứng từ đang chờ duyệt — chỉ xem (duyệt đa cấp làm ở phase sau)."}
-            {status === "approved" && "Chứng từ đã duyệt — chỉ xem, chờ ghi sổ (phase sau)."}
+            {status === "pending_approval" && "Chứng từ đang chờ duyệt — chỉ xem. Người duyệt đúng cấp có thể Duyệt hoặc Từ chối."}
+            {status === "approved" && "Chứng từ đã duyệt đủ cấp — chỉ xem, có thể ghi sổ."}
           </span>
         </div>
       )}
@@ -228,6 +340,41 @@ export default function VoucherFormPage() {
         />
       ) : (
         <>
+          {/* Timeline các cấp duyệt (khi chờ duyệt / đã duyệt và backend có trả approvals) */}
+          {(isPending || isApproved) && approvals.length > 0 && (
+            <Card className="space-y-3 p-4">
+              <div className="flex items-center gap-2">
+                <History className="size-4 text-muted-foreground" />
+                <h2 className="text-base font-semibold">Lịch sử duyệt</h2>
+              </div>
+              <ol className="space-y-2.5">
+                {approvals.map((a, i) => {
+                  const rejected = a.action === "reject";
+                  return (
+                    <li key={`${a.level}_${a.acted_at}_${i}`} className="flex items-start gap-2.5 text-sm">
+                      <span className={cn(
+                        "mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full",
+                        rejected ? "bg-danger/12 text-danger" : "bg-success/12 text-success",
+                      )}>
+                        {rejected ? <X className="size-3" /> : <Check className="size-3" />}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-medium">
+                          {rejected ? "Từ chối" : `Duyệt cấp ${a.level}`}
+                          <span className="ml-1 font-normal text-muted-foreground">· {a.approver_role || "—"}</span>
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {formatDateVN(a.acted_at)}
+                          {a.note ? ` · ${a.note}` : ""}
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </Card>
+          )}
+
           {/* Header 2 card (doc 44 §D.6) */}
           <div className="grid gap-3 lg:grid-cols-[1fr_320px]">
             <Card className="space-y-3 p-4">
@@ -301,22 +448,71 @@ export default function VoucherFormPage() {
                 <span className="hidden text-xs italic text-muted-foreground md:inline">Bằng chữ: {amountInWordsVN(sums.totalDebit)}</span>
               )}
             </div>
-            {!readonly && (
-              <div className="flex items-center gap-2">
-                <Button variant="outline" disabled={busy || !canSave} onClick={() => void onSaveDraft()}>
-                  {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Lưu nháp
-                </Button>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {isDraft && (
+                <>
+                  <Button variant="outline" disabled={busy || !canSave} onClick={() => void onSaveDraft()}>
+                    {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Lưu nháp
+                  </Button>
+                  {canSubmit && (
+                    <Button variant="secondary" disabled={busy} onClick={() => void onSubmit()}>
+                      {submitting ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} Gửi duyệt
+                    </Button>
+                  )}
+                  <Button disabled={busy || !sums.balanced || !canPost} onClick={() => void onPost()}>
+                    {posting ? <Loader2 className="size-4 animate-spin" /> : <BookCheck className="size-4" />} Ghi sổ
+                  </Button>
+                </>
+              )}
+              {showApproveActions && (
+                <>
+                  <Button variant="outline" className="text-danger" disabled={busy} onClick={() => setRejectOpen(true)}>
+                    <X className="size-4" /> Từ chối
+                  </Button>
+                  <Button disabled={busy} onClick={() => void onApprove()}>
+                    {approving ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} Duyệt
+                  </Button>
+                </>
+              )}
+              {showPostApproved && (
                 <Button disabled={busy || !sums.balanced || !canPost} onClick={() => void onPost()}>
                   {posting ? <Loader2 className="size-4 animate-spin" /> : <BookCheck className="size-4" />} Ghi sổ
                 </Button>
-              </div>
-            )}
-            {readonly && (
-              <Button variant="outline" onClick={() => navigate("/chung-tu")}>Về danh sách</Button>
-            )}
+              )}
+              {showBackOnly && (
+                <Button variant="outline" onClick={() => navigate("/chung-tu")}>Về danh sách</Button>
+              )}
+            </div>
           </div>
         </div>
       )}
+
+      {/* Dialog từ chối duyệt (trả về nháp) */}
+      <Dialog open={rejectOpen} onOpenChange={(o) => { if (!o) { setRejectOpen(false); setRejectReason(""); } }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Từ chối chứng từ {voucherNo ?? "(nháp)"}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">
+              Từ chối sẽ trả chứng từ về trạng thái nháp để chỉnh sửa. Vui lòng nhập lý do.
+            </p>
+            <Textarea
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="Lý do từ chối…"
+              rows={3}
+              autoFocus
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setRejectOpen(false); setRejectReason(""); }}>Đóng</Button>
+            <Button variant="destructive" disabled={!rejectReason.trim() || rejecting} onClick={() => void onReject()}>
+              {rejecting ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />} Xác nhận từ chối
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
