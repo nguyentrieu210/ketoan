@@ -24,16 +24,32 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 type GlItem = {
   voucher_no: string | null;
   posting_date: string;
-  account_code: string;
-  account_name: string;
+  account_id?: string;
+  account_code?: string | null;
+  account_name?: string | null;
   debit: number;
   credit: number;
-  description: string | null;
-  running_balance?: number;
+  description?: string | null;
+  /** Số dư luỹ kế — CHỈ có ở /reports/general-ledger (xem 1 TK). */
+  balance?: number;
 };
 
+/** GET /gl (toàn bộ sổ) — không có số dư luỹ kế, chỉ tổng phát sinh. */
 type GlResponse = { items: GlItem[]; sum_debit: number; sum_credit: number };
-type GeneralLedgerResponse = { opening: number; items: GlItem[]; closing: number };
+
+/**
+ * GET /reports/general-ledger (1 TK) — shape thật (worker/routes/reports.ts):
+ * rows[] (mỗi dòng có `balance` luỹ kế), opening_balance / closing_balance,
+ * total_debit / total_credit.
+ */
+type GeneralLedgerResponse = {
+  account: { id: string; account_number: string | null; account_name: string; root_type: string | null };
+  opening_balance: number;
+  rows: GlItem[];
+  closing_balance: number;
+  total_debit: number;
+  total_credit: number;
+};
 
 /** Kết quả đã chuẩn hoá chung cho 2 endpoint. */
 type Normalized = {
@@ -87,13 +103,14 @@ export default function SoCaiPage() {
           from: from || undefined,
           to: to || undefined,
         });
+        const rows = r.rows ?? [];
         return {
           single: true,
-          items: r.items ?? [],
-          opening: r.opening ?? 0,
-          closing: r.closing ?? 0,
-          sumDebit: sumField(r.items ?? [], "debit"),
-          sumCredit: sumField(r.items ?? [], "credit"),
+          items: rows,
+          opening: r.opening_balance ?? 0,
+          closing: r.closing_balance ?? 0,
+          sumDebit: r.total_debit ?? sumField(rows, "debit"),
+          sumCredit: r.total_credit ?? sumField(rows, "credit"),
         };
       }
       const r = await api.get<GlResponse>("/gl", { from: from || undefined, to: to || undefined });
@@ -225,7 +242,7 @@ export default function SoCaiPage() {
                     Nợ <b className="tabular-nums text-foreground">{it.debit ? formatMoney(it.debit) : "·"}</b>
                     {"  ·  "}Có <b className="tabular-nums text-foreground">{it.credit ? formatMoney(it.credit) : "·"}</b>
                   </span>
-                  {single && it.running_balance !== undefined && <SignedMoney value={it.running_balance} className="font-medium" />}
+                  {single && it.balance !== undefined && <SignedMoney value={it.balance} className="font-medium" />}
                 </div>
               </Card>
             ))}
@@ -290,7 +307,7 @@ export default function SoCaiPage() {
                     <TableCell className="text-right"><AmountCell value={it.credit} /></TableCell>
                     {single && (
                       <TableCell className="text-right">
-                        <SignedMoney value={it.running_balance} />
+                        <SignedMoney value={it.balance} />
                       </TableCell>
                     )}
                   </TableRow>

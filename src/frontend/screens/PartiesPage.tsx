@@ -35,8 +35,8 @@ const LIMIT = 20;
 
 /**
  * Đối tượng công nợ như backend trả (routes/parties.ts): code / name / party_type
- * là chữ THƯỜNG (customer|supplier|employee|other). PartyFormDialog dùng party_code/
- * party_name + type viết hoa → adapter toPartyLite() ở ranh giới màn hình.
+ * là chữ THƯỜNG (customer|supplier|employee|other). PartyLite (form gốc) dùng CHUNG
+ * đúng các field này nên PartyRow gán thẳng làm PartyLite, không cần adapter.
  */
 type PartyRow = {
   id: string;
@@ -59,16 +59,16 @@ type PartyListResponse = {
   has_more: boolean;
 };
 
-/** Meta hiển thị theo party_type (nhãn + tông badge + type tương ứng của form gốc). */
-const PARTY_TYPE_META: Record<
-  string,
-  { label: string; tone: string; formType: "Customer" | "Supplier" | "Employee" }
-> = {
-  customer: { label: "Khách hàng", tone: "border-transparent bg-primary/10 text-primary", formType: "Customer" },
-  supplier: { label: "Nhà cung cấp", tone: "border-transparent bg-warning/15 text-warning", formType: "Supplier" },
-  employee: { label: "Nhân viên", tone: "border-transparent bg-success/12 text-success", formType: "Employee" },
-  other: { label: "Khác", tone: "border-transparent bg-muted text-muted-foreground", formType: "Customer" },
+/** Meta hiển thị theo party_type (nhãn + tông badge). */
+const PARTY_TYPE_META: Record<string, { label: string; tone: string }> = {
+  customer: { label: "Khách hàng", tone: "border-transparent bg-primary/10 text-primary" },
+  supplier: { label: "Nhà cung cấp", tone: "border-transparent bg-warning/15 text-warning" },
+  employee: { label: "Nhân viên", tone: "border-transparent bg-success/12 text-success" },
+  other: { label: "Khác", tone: "border-transparent bg-muted text-muted-foreground" },
 };
+
+/** Loại đối tượng form gốc chọn được (backend còn "other" nhưng không lập tay). */
+const FORM_CREATE_TYPES = ["customer", "supplier", "employee"] as const;
 
 const TYPE_FILTERS = [
   { value: "customer", label: "Khách hàng (131)" },
@@ -79,19 +79,6 @@ const TYPE_FILTERS = [
 
 function typeMeta(t: string) {
   return PARTY_TYPE_META[t] ?? PARTY_TYPE_META.other;
-}
-
-/** Row backend → PartyLite mà PartyFormDialog kỳ vọng (đổi tên trường + hoa loại). */
-function toPartyLite(p: PartyRow): PartyLite {
-  return {
-    id: p.id,
-    party_code: p.code,
-    party_name: p.name,
-    party_type: typeMeta(p.party_type).formType,
-    tax_code: p.tax_code,
-    phone: p.phone,
-    email: p.email,
-  };
 }
 
 function TypeBadge({ type }: { type: string }) {
@@ -221,7 +208,7 @@ export default function PartiesPage() {
       cell: ({ row }) => (
         <div className="flex items-center justify-end gap-1">
           {canUpdate && (
-            <Button variant="ghost" size="icon" aria-label="Sửa đối tượng" onClick={() => setForm({ mode: "edit", party: toPartyLite(row.original) })}>
+            <Button variant="ghost" size="icon" aria-label="Sửa đối tượng" onClick={() => setForm({ mode: "edit", party: row.original })}>
               <Pencil className="size-4" />
             </Button>
           )}
@@ -257,8 +244,10 @@ export default function PartiesPage() {
 
   const from = total === 0 ? 0 : page * LIMIT + 1;
   const to = page * LIMIT + items.length;
-  /** Loại mặc định khi tạo mới = loại đang lọc (nếu có). */
-  const defaultCreateType = partyType !== ALL ? typeMeta(partyType).formType : "Customer";
+  /** Loại mặc định khi tạo mới = loại đang lọc (nếu là 1 trong 3 loại lập tay). */
+  const defaultCreateType = (FORM_CREATE_TYPES as readonly string[]).includes(partyType)
+    ? (partyType as (typeof FORM_CREATE_TYPES)[number])
+    : "customer";
 
   return (
     <div className="space-y-4">
@@ -330,7 +319,7 @@ export default function PartiesPage() {
                   <div className="flex shrink-0 items-center gap-0.5">
                     <span className="mr-1 text-xs text-muted-foreground tabular-nums">{page * LIMIT + i + 1}</span>
                     {canUpdate && (
-                      <Button variant="ghost" size="icon" className="size-8" aria-label="Sửa" onClick={() => setForm({ mode: "edit", party: toPartyLite(p) })}>
+                      <Button variant="ghost" size="icon" className="size-8" aria-label="Sửa" onClick={() => setForm({ mode: "edit", party: p })}>
                         <Pencil className="size-4" />
                       </Button>
                     )}

@@ -17,14 +17,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 
 /* ---------------------------------------------------------------------------
  * Trung tâm báo cáo (doc 44 §I). Master-detail: cột trái danh mục báo cáo,
- * cột phải viewer. 3 báo cáo core:
- *   - TB  Bảng cân đối tài khoản   → GET /trial-balance?period
- *   - B01 Bảng cân đối kế toán      → GET /reports/bctc/balance-sheet
- *   - B02 Báo cáo kết quả kinh doanh → GET /reports/bctc/income-statement
- * TB có shape cố định; B01/B02 render qua khung generic {columns, rows, summary}.
+ * cột phải viewer. 3 báo cáo core — mỗi cái đọc ĐÚNG shape backend riêng:
+ *   - S05 Bảng cân đối tài khoản   → GET /trial-balance   → {rows[], summary{}}
+ *   - B01 Bảng cân đối kế toán      → GET /reports/bctc/balance-sheet    → {sections[], summary}
+ *   - B02 Báo cáo kết quả kinh doanh → GET /reports/bctc/income-statement → {revenue_rows[], expense_rows[], profit}
  * ------------------------------------------------------------------------- */
 
-type ReportKind = "trial-balance" | "bctc";
+type ReportKind = "trial-balance" | "balance-sheet" | "income-statement";
 
 type ReportDef = {
   code: string;
@@ -33,14 +32,12 @@ type ReportDef = {
   endpoint: string;
   kind: ReportKind;
   icon: typeof Scale;
-  /** TB cần chọn kỳ (period). */
-  needsPeriod?: boolean;
 };
 
 const REPORTS: ReportDef[] = [
-  { code: "S05", name: "Bảng cân đối tài khoản", group: "Sổ kế toán", endpoint: "/trial-balance", kind: "trial-balance", icon: Scale, needsPeriod: true },
-  { code: "B01", name: "Bảng cân đối kế toán", group: "Báo cáo tài chính", endpoint: "/reports/bctc/balance-sheet", kind: "bctc", icon: FileSpreadsheet },
-  { code: "B02", name: "Báo cáo kết quả kinh doanh", group: "Báo cáo tài chính", endpoint: "/reports/bctc/income-statement", kind: "bctc", icon: TrendingUp },
+  { code: "S05", name: "Bảng cân đối tài khoản", group: "Sổ kế toán", endpoint: "/trial-balance", kind: "trial-balance", icon: Scale },
+  { code: "B01", name: "Bảng cân đối kế toán", group: "Báo cáo tài chính", endpoint: "/reports/bctc/balance-sheet", kind: "balance-sheet", icon: FileSpreadsheet },
+  { code: "B02", name: "Báo cáo kết quả kinh doanh", group: "Báo cáo tài chính", endpoint: "/reports/bctc/income-statement", kind: "income-statement", icon: TrendingUp },
 ];
 
 /** Kỳ mặc định = tháng hiện tại (yyyy-MM). */
@@ -49,38 +46,75 @@ function currentPeriod(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-/* ===== Types theo hợp đồng API ===== */
+/** yyyy-MM → khoảng ngày [từ, đến] để lọc GL theo posting_date (backend không dùng period_id kiểu tháng). */
+function monthRange(period: string): { from: string; to: string } {
+  const [y, m] = period.split("-").map(Number);
+  if (!y || !m) return { from: "", to: "" };
+  const last = new Date(y, m, 0).getDate();
+  return { from: `${period}-01`, to: `${period}-${String(last).padStart(2, "0")}` };
+}
 
-type TrialBalanceItem = {
-  account_code: string;
+/* ===== Types theo shape THẬT backend (worker/routes) ===== */
+
+/** GET /trial-balance (gl.ts): rows[] + summary object. */
+type TbRow = {
+  account_id: string;
+  account_number: string | null;
   account_name: string;
-  opening: number;
+  opening_debit: number;
+  opening_credit: number;
   period_debit: number;
   period_credit: number;
-  closing: number;
+  closing_debit: number;
+  closing_credit: number;
 };
 type TrialBalanceResponse = {
-  items: TrialBalanceItem[];
-  summary: { balanced: boolean; total_opening?: number; total_debit?: number; total_credit?: number; total_closing?: number };
+  rows: TbRow[];
+  summary: {
+    total_period_debit: number;
+    total_period_credit: number;
+    total_closing_debit: number;
+    total_closing_credit: number;
+    balanced: boolean;
+  };
 };
 
-/** Khung generic cho BCTC B01/B02 (doc 44 §I.3): cột + hàng dựng động. */
-type RptColumn = { key: string; label: string; type?: "text" | "money" | "number"; align?: "left" | "right" };
-type RptRow = {
-  indent?: number;
-  bold?: boolean;
-  [key: string]: string | number | boolean | null | undefined;
+/** Dòng TK trong BCTC (reports.ts): account_number/account_name + amount. */
+type BctcRow = {
+  account_id: string;
+  account_number: string | null;
+  account_name: string;
+  amount: number;
 };
-type RptResponse = {
-  title?: string;
-  columns: RptColumn[];
-  rows: RptRow[];
-  summary?: Array<{ label: string; value: string | number }>;
+
+/** GET /reports/bctc/balance-sheet: sections[] + summary. */
+type BsSection = { code: string; label: string; total: number; rows: BctcRow[] };
+type BalanceSheetResponse = {
+  as_of: string | null;
+  sections: BsSection[];
+  summary: {
+    total_assets: number;
+    total_liabilities: number;
+    total_equity: number;
+    total_liabilities_equity: number;
+    balanced: boolean;
+  };
+};
+
+/** GET /reports/bctc/income-statement: revenue/expense rows + profit. */
+type IncomeStatementResponse = {
+  from: string | null;
+  to: string | null;
+  revenue: number;
+  expense: number;
+  profit: number;
+  revenue_rows: BctcRow[];
+  expense_rows: BctcRow[];
 };
 
 /** Tiền có dấu: âm → đỏ bọc ngoặc (doc 44 §I.3). */
 function SignedMoney({ value, className }: { value: number | null | undefined; className?: string }) {
-  if (value === null || value === undefined || value === "") return <span className="text-muted-foreground">—</span>;
+  if (value === null || value === undefined) return <span className="text-muted-foreground">—</span>;
   const n = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(n)) return <span className="tabular-nums">{String(value)}</span>;
   const neg = n < 0;
@@ -91,7 +125,12 @@ function SignedMoney({ value, className }: { value: number | null | undefined; c
   );
 }
 
-/* ===== Viewer: Bảng cân đối tài khoản (Trial Balance) ===== */
+/** Ô phát sinh/số dư: 0 → dấu chấm mờ cho dễ đọc. */
+function AmountCell({ value }: { value: number }) {
+  return value ? <span className="tabular-nums">{formatMoney(value)}</span> : <span className="text-muted-foreground/50">·</span>;
+}
+
+/* ===== Viewer: S05 Bảng cân đối tài khoản (Trial Balance) ===== */
 
 function TrialBalanceView({ report }: { report: ReportDef }) {
   const isMobile = useIsMobile();
@@ -101,24 +140,24 @@ function TrialBalanceView({ report }: { report: ReportDef }) {
   const query = useQuery({
     queryKey: ["trial-balance", currentId, period],
     enabled: !!currentId,
-    queryFn: () => api.get<TrialBalanceResponse>(report.endpoint, { period }),
+    queryFn: () => api.get<TrialBalanceResponse>(report.endpoint, monthRange(period)),
   });
 
-  const items = query.data?.items ?? [];
+  const rows = query.data?.rows ?? [];
   const summary = query.data?.summary;
   const balanced = summary?.balanced ?? false;
 
   const totals = useMemo(() => {
-    return items.reduce(
-      (a, it) => ({
-        opening: a.opening + (it.opening || 0),
-        debit: a.debit + (it.period_debit || 0),
-        credit: a.credit + (it.period_credit || 0),
-        closing: a.closing + (it.closing || 0),
+    return rows.reduce(
+      (a, r) => ({
+        periodDebit: a.periodDebit + (r.period_debit || 0),
+        periodCredit: a.periodCredit + (r.period_credit || 0),
+        closingDebit: a.closingDebit + (r.closing_debit || 0),
+        closingCredit: a.closingCredit + (r.closing_credit || 0),
       }),
-      { opening: 0, debit: 0, credit: 0, closing: 0 },
+      { periodDebit: 0, periodCredit: 0, closingDebit: 0, closingCredit: 0 },
     );
-  }, [items]);
+  }, [rows]);
 
   const state: ViewState = !currentId
     ? "loading"
@@ -126,7 +165,7 @@ function TrialBalanceView({ report }: { report: ReportDef }) {
       ? "loading"
       : query.isError
         ? "error"
-        : items.length === 0
+        : rows.length === 0
           ? "empty-new"
           : "success";
 
@@ -135,7 +174,7 @@ function TrialBalanceView({ report }: { report: ReportDef }) {
       <ViewerHeader
         report={report}
         rightBadge={
-          items.length > 0 ? (
+          rows.length > 0 ? (
             <Badge
               className={cn(
                 "gap-1.5 border-transparent font-medium",
@@ -151,7 +190,7 @@ function TrialBalanceView({ report }: { report: ReportDef }) {
         refreshing={query.isFetching}
         filters={
           <div className="space-y-1">
-            <label className="text-xs font-medium text-muted-foreground">Kỳ</label>
+            <label className="text-xs font-medium text-muted-foreground">Kỳ (tháng)</label>
             <Input type="month" value={period} onChange={(e) => setPeriod(e.target.value)} className="w-40" />
           </div>
         }
@@ -163,21 +202,25 @@ function TrialBalanceView({ report }: { report: ReportDef }) {
         errorMessage={query.error instanceof Error ? query.error.message : undefined}
         onRetry={() => void query.refetch()}
         emptyTitle="Chưa có số liệu"
-        emptyDescription="Kỳ đã chọn chưa có số dư / phát sinh nào để tổng hợp."
+        emptyDescription="Kỳ đã chọn chưa có phát sinh nào để tổng hợp."
       >
         {isMobile ? (
           <div className="space-y-2">
-            {items.map((it) => (
-              <Card key={it.account_code} className="p-3">
+            {rows.map((r) => (
+              <Card key={r.account_id} className="p-3">
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold tabular-nums text-primary">{it.account_code}</span>
-                  <SignedMoney value={it.closing} className="font-medium" />
+                  <span className="font-semibold tabular-nums text-primary">{r.account_number}</span>
+                  <span className="text-xs text-muted-foreground">
+                    Dư cuối:{" "}
+                    <b className="text-foreground">
+                      {r.closing_debit ? `Nợ ${formatMoney(r.closing_debit)}` : r.closing_credit ? `Có ${formatMoney(r.closing_credit)}` : "0"}
+                    </b>
+                  </span>
                 </div>
-                <div className="mt-0.5 truncate text-sm">{it.account_name}</div>
-                <div className="mt-1.5 grid grid-cols-3 gap-1 text-xs text-muted-foreground">
-                  <span>Đầu: <b className="tabular-nums text-foreground">{formatMoney(it.opening)}</b></span>
-                  <span>PS Nợ: <b className="tabular-nums text-foreground">{formatMoney(it.period_debit)}</b></span>
-                  <span>PS Có: <b className="tabular-nums text-foreground">{formatMoney(it.period_credit)}</b></span>
+                <div className="mt-0.5 truncate text-sm">{r.account_name}</div>
+                <div className="mt-1.5 grid grid-cols-2 gap-1 text-xs text-muted-foreground">
+                  <span>PS Nợ: <b className="tabular-nums text-foreground">{formatMoney(r.period_debit)}</b></span>
+                  <span>PS Có: <b className="tabular-nums text-foreground">{formatMoney(r.period_credit)}</b></span>
                 </div>
               </Card>
             ))}
@@ -189,37 +232,36 @@ function TrialBalanceView({ report }: { report: ReportDef }) {
                 <TableRow className="bg-muted/40">
                   <TableHead className="w-28">Tài khoản</TableHead>
                   <TableHead>Tên tài khoản</TableHead>
-                  <TableHead className="text-right">Dư đầu kỳ</TableHead>
                   <TableHead className="text-right">PS Nợ</TableHead>
                   <TableHead className="text-right">PS Có</TableHead>
-                  <TableHead className="text-right">Dư cuối kỳ</TableHead>
+                  <TableHead className="text-right">Dư cuối Nợ</TableHead>
+                  <TableHead className="text-right">Dư cuối Có</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {items.map((it) => (
-                  <TableRow key={it.account_code}>
-                    <TableCell className="font-medium tabular-nums text-primary">{it.account_code}</TableCell>
-                    <TableCell><span className="line-clamp-1">{it.account_name}</span></TableCell>
-                    <TableCell className="text-right"><SignedMoney value={it.opening} /></TableCell>
-                    <TableCell className="text-right tabular-nums">{it.period_debit ? formatMoney(it.period_debit) : <span className="text-muted-foreground/50">·</span>}</TableCell>
-                    <TableCell className="text-right tabular-nums">{it.period_credit ? formatMoney(it.period_credit) : <span className="text-muted-foreground/50">·</span>}</TableCell>
-                    <TableCell className="text-right"><SignedMoney value={it.closing} /></TableCell>
+                {rows.map((r) => (
+                  <TableRow key={r.account_id}>
+                    <TableCell className="font-medium tabular-nums text-primary">{r.account_number}</TableCell>
+                    <TableCell><span className="line-clamp-1">{r.account_name}</span></TableCell>
+                    <TableCell className="text-right"><AmountCell value={r.period_debit} /></TableCell>
+                    <TableCell className="text-right"><AmountCell value={r.period_credit} /></TableCell>
+                    <TableCell className="text-right"><AmountCell value={r.closing_debit} /></TableCell>
+                    <TableCell className="text-right"><AmountCell value={r.closing_credit} /></TableCell>
                   </TableRow>
                 ))}
                 <TableRow className="border-t-2 border-border bg-muted/40 font-semibold">
                   <TableCell colSpan={2}>Tổng cộng</TableCell>
-                  <TableCell className="text-right"><SignedMoney value={summary?.total_opening ?? totals.opening} className="font-semibold" /></TableCell>
-                  <TableCell className="text-right tabular-nums">{formatMoney(summary?.total_debit ?? totals.debit)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{formatMoney(summary?.total_credit ?? totals.credit)}</TableCell>
-                  <TableCell className="text-right"><SignedMoney value={summary?.total_closing ?? totals.closing} className="font-semibold" /></TableCell>
+                  <TableCell className="text-right tabular-nums">{formatMoney(summary?.total_period_debit ?? totals.periodDebit)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatMoney(summary?.total_period_credit ?? totals.periodCredit)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatMoney(summary?.total_closing_debit ?? totals.closingDebit)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatMoney(summary?.total_closing_credit ?? totals.closingCredit)}</TableCell>
                 </TableRow>
               </TableBody>
             </Table>
           </div>
         )}
 
-        {/* Dòng kiểm cân Nợ = Có */}
-        {items.length > 0 && (
+        {rows.length > 0 && (
           <div
             className={cn(
               "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm",
@@ -237,20 +279,21 @@ function TrialBalanceView({ report }: { report: ReportDef }) {
   );
 }
 
-/* ===== Viewer: BCTC B01/B02 (khung generic columns/rows) ===== */
+/* ===== Viewer: B01 Bảng cân đối kế toán (balance-sheet) ===== */
 
-function BctcView({ report }: { report: ReportDef }) {
+function BalanceSheetView({ report }: { report: ReportDef }) {
   const currentId = useCompanyStore((s) => s.currentId);
 
   const query = useQuery({
-    queryKey: ["bctc", report.code, currentId],
+    queryKey: ["balance-sheet", currentId],
     enabled: !!currentId,
-    queryFn: () => api.get<RptResponse>(report.endpoint),
+    queryFn: () => api.get<BalanceSheetResponse>(report.endpoint),
   });
 
-  const columns = query.data?.columns ?? [];
-  const rows = query.data?.rows ?? [];
-  const summary = query.data?.summary ?? [];
+  const sections = query.data?.sections ?? [];
+  const summary = query.data?.summary;
+  const balanced = summary?.balanced ?? false;
+  const hasData = sections.some((s) => s.rows.length > 0);
 
   const state: ViewState = !currentId
     ? "loading"
@@ -258,18 +301,27 @@ function BctcView({ report }: { report: ReportDef }) {
       ? "loading"
       : query.isError
         ? "error"
-        : rows.length === 0
+        : !hasData
           ? "empty-new"
           : "success";
-
-  function isNumericCol(c: RptColumn) {
-    return c.type === "money" || c.type === "number" || c.align === "right";
-  }
 
   return (
     <div className="space-y-3">
       <ViewerHeader
         report={report}
+        rightBadge={
+          hasData ? (
+            <Badge
+              className={cn(
+                "gap-1.5 border-transparent font-medium",
+                balanced ? "bg-success/12 text-success" : "bg-danger/12 text-danger",
+              )}
+            >
+              {balanced ? <CheckCircle2 className="size-3.5" /> : <AlertTriangle className="size-3.5" />}
+              {balanced ? "Cân ✓" : "Lệch — kiểm tra"}
+            </Badge>
+          ) : undefined
+        }
         onRefresh={() => void query.refetch()}
         refreshing={query.isFetching}
       />
@@ -280,59 +332,147 @@ function BctcView({ report }: { report: ReportDef }) {
         errorMessage={query.error instanceof Error ? query.error.message : undefined}
         onRetry={() => void query.refetch()}
         emptyTitle="Chưa có số liệu"
-        emptyDescription="Báo cáo này chưa có dữ liệu để lên biểu. Ghi sổ chứng từ rồi thử lại."
+        emptyDescription="Chưa có số dư tài khoản để lên bảng cân đối. Ghi sổ chứng từ rồi thử lại."
       >
         <div className="overflow-x-auto rounded-lg border border-border">
           <Table>
             <TableHeader>
               <TableRow className="bg-muted/40">
-                {columns.map((c) => (
-                  <TableHead key={c.key} className={cn(isNumericCol(c) && "text-right")}>
-                    {c.label}
-                  </TableHead>
-                ))}
+                <TableHead className="w-28">Số hiệu</TableHead>
+                <TableHead>Chỉ tiêu</TableHead>
+                <TableHead className="text-right">Số tiền</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((r, ri) => (
-                <TableRow key={ri} className={cn(r.bold && "bg-muted/30 font-semibold")}>
-                  {columns.map((c, ci) => {
-                    const raw = r[c.key];
-                    const numeric = isNumericCol(c);
-                    return (
-                      <TableCell key={c.key} className={cn(numeric && "text-right")}>
-                        {ci === 0 && !numeric ? (
-                          <span style={{ paddingLeft: (r.indent ?? 0) * 16 }} className="inline-block">
-                            {raw === null || raw === undefined || raw === "" ? "—" : String(raw)}
-                          </span>
-                        ) : numeric ? (
-                          <SignedMoney value={raw as number | null | undefined} className={cn(r.bold && "font-semibold")} />
-                        ) : (
-                          <span>{raw === null || raw === undefined || raw === "" ? "—" : String(raw)}</span>
-                        )}
-                      </TableCell>
-                    );
-                  })}
-                </TableRow>
+              {sections.map((sec) => (
+                <SectionRows key={sec.code} label={sec.label} total={sec.total} rows={sec.rows} />
               ))}
             </TableBody>
           </Table>
         </div>
 
-        {summary.length > 0 && (
-          <div className="flex flex-wrap gap-x-6 gap-y-1 rounded-lg border border-border bg-muted/30 px-3 py-2 text-sm">
-            {summary.map((s, i) => (
-              <span key={i} className="text-muted-foreground">
-                {s.label}:{" "}
-                <b className="tabular-nums text-foreground">
-                  {typeof s.value === "number" ? formatMoney(s.value) : s.value}
-                </b>
-              </span>
-            ))}
+        {summary && (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <SummaryTile label="Tổng tài sản" value={summary.total_assets} accent="primary" />
+            <SummaryTile label="Tổng nguồn vốn (Nợ + Vốn CSH)" value={summary.total_liabilities_equity} accent="primary" />
           </div>
         )}
       </StateBlock>
     </div>
+  );
+}
+
+/* ===== Viewer: B02 Báo cáo kết quả kinh doanh (income-statement) ===== */
+
+function IncomeStatementView({ report }: { report: ReportDef }) {
+  const currentId = useCompanyStore((s) => s.currentId);
+
+  const query = useQuery({
+    queryKey: ["income-statement", currentId],
+    enabled: !!currentId,
+    queryFn: () => api.get<IncomeStatementResponse>(report.endpoint),
+  });
+
+  const data = query.data;
+  const revenueRows = data?.revenue_rows ?? [];
+  const expenseRows = data?.expense_rows ?? [];
+  const hasData = revenueRows.length > 0 || expenseRows.length > 0;
+  const profit = data?.profit ?? 0;
+
+  const state: ViewState = !currentId
+    ? "loading"
+    : query.isLoading
+      ? "loading"
+      : query.isError
+        ? "error"
+        : !hasData
+          ? "empty-new"
+          : "success";
+
+  return (
+    <div className="space-y-3">
+      <ViewerHeader report={report} onRefresh={() => void query.refetch()} refreshing={query.isFetching} />
+
+      <StateBlock
+        state={state}
+        loadingVariant="table"
+        errorMessage={query.error instanceof Error ? query.error.message : undefined}
+        onRetry={() => void query.refetch()}
+        emptyTitle="Chưa có số liệu"
+        emptyDescription="Kỳ này chưa có doanh thu / chi phí để lên biểu. Ghi sổ chứng từ rồi thử lại."
+      >
+        <div className="overflow-x-auto rounded-lg border border-border">
+          <Table>
+            <TableHeader>
+              <TableRow className="bg-muted/40">
+                <TableHead className="w-28">Số hiệu</TableHead>
+                <TableHead>Chỉ tiêu</TableHead>
+                <TableHead className="text-right">Số tiền</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <SectionRows label="Doanh thu" total={data?.revenue ?? 0} rows={revenueRows} />
+              <SectionRows label="Chi phí" total={data?.expense ?? 0} rows={expenseRows} />
+              <TableRow className="border-t-2 border-border bg-primary/5 font-semibold">
+                <TableCell />
+                <TableCell>Lợi nhuận (Doanh thu − Chi phí)</TableCell>
+                <TableCell className="text-right"><SignedMoney value={profit} className="font-semibold" /></TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-3">
+          <SummaryTile label="Doanh thu" value={data?.revenue ?? 0} accent="success" />
+          <SummaryTile label="Chi phí" value={data?.expense ?? 0} accent="danger" />
+          <SummaryTile label="Lợi nhuận" value={profit} accent={profit >= 0 ? "success" : "danger"} />
+        </div>
+      </StateBlock>
+    </div>
+  );
+}
+
+/* ===== Khối hàng 1 section (header nhóm + các dòng TK + tổng nhóm) ===== */
+
+function SectionRows({ label, total, rows }: { label: string; total: number; rows: BctcRow[] }) {
+  return (
+    <>
+      <TableRow className="bg-muted/30 font-semibold">
+        <TableCell />
+        <TableCell>{label}</TableCell>
+        <TableCell className="text-right"><SignedMoney value={total} className="font-semibold" /></TableCell>
+      </TableRow>
+      {rows.length === 0 ? (
+        <TableRow>
+          <TableCell />
+          <TableCell className="pl-6 text-sm italic text-muted-foreground">Không có số liệu</TableCell>
+          <TableCell className="text-right text-muted-foreground/50">·</TableCell>
+        </TableRow>
+      ) : (
+        rows.map((r) => (
+          <TableRow key={r.account_id}>
+            <TableCell className="tabular-nums font-medium text-primary">{r.account_number}</TableCell>
+            <TableCell className="pl-6"><span className="line-clamp-1">{r.account_name}</span></TableCell>
+            <TableCell className="text-right"><SignedMoney value={r.amount} /></TableCell>
+          </TableRow>
+        ))
+      )}
+    </>
+  );
+}
+
+/* ===== Ô tổng (KPI) dưới báo cáo ===== */
+
+function SummaryTile({ label, value, accent }: { label: string; value: number; accent: "primary" | "success" | "danger" }) {
+  const tone =
+    accent === "success" ? "text-success" : accent === "danger" ? "text-danger" : "text-primary";
+  return (
+    <Card className="p-3">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={cn("mt-0.5 text-lg font-semibold tabular-nums", tone)}>
+        <SignedMoney value={value} className="text-lg font-semibold" />
+      </div>
+    </Card>
   );
 }
 
@@ -395,7 +535,13 @@ export default function BaoCaoPage() {
   }, []);
 
   const viewer =
-    report.kind === "trial-balance" ? <TrialBalanceView report={report} /> : <BctcView report={report} />;
+    report.kind === "trial-balance" ? (
+      <TrialBalanceView report={report} />
+    ) : report.kind === "balance-sheet" ? (
+      <BalanceSheetView report={report} />
+    ) : (
+      <IncomeStatementView report={report} />
+    );
 
   return (
     <div className="space-y-4">

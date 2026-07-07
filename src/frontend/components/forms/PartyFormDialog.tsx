@@ -14,22 +14,36 @@ import {
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
-/** Đối tượng công nợ (KH/NCC) — khớp contract parties {ok,data:{item}}. */
+/**
+ * Đối tượng công nợ (KH/NCC/NV) — KHỚP contract backend routes/parties.ts:
+ * field `code` / `name` / `party_type` (chữ THƯỜNG: customer|supplier|employee|other).
+ * Response {ok,data:{item}}.
+ */
 export type PartyLite = {
   id: string;
-  party_code: string;
-  party_name: string;
+  code: string;
+  name: string;
   party_type?: string | null;
   tax_code?: string | null;
   phone?: string | null;
   email?: string | null;
 };
 
+/** 3 loại đối tượng lập tay ở core (backend còn có "other" cho hệ thống). */
 const PARTY_TYPES = [
-  { value: "Customer", label: "Khách hàng (131)" },
-  { value: "Supplier", label: "Nhà cung cấp (331)" },
-  { value: "Employee", label: "Nhân viên (141/334)" },
+  { value: "customer", label: "Khách hàng (131)" },
+  { value: "supplier", label: "Nhà cung cấp (331)" },
+  { value: "employee", label: "Nhân viên (141/334)" },
 ] as const;
+
+export type PartyType = (typeof PARTY_TYPES)[number]["value"];
+
+const FORM_TYPE_VALUES = PARTY_TYPES.map((t) => t.value) as readonly string[];
+
+/** party_type từ backend (có thể "other") → 1 trong 3 loại form chọn được. */
+function coerceType(t: string | null | undefined, fallback: PartyType): PartyType {
+  return t && FORM_TYPE_VALUES.includes(t) ? (t as PartyType) : fallback;
+}
 
 const PARTY_ERR: Record<string, string> = {
   UNIQUE_CONFLICT: "Mã đối tượng đã tồn tại trong công ty.",
@@ -44,18 +58,18 @@ function partyErrorMessage(e: unknown): string {
 export function renderPartyOption(p: PartyLite): ReactNode {
   return (
     <>
-      <span className="shrink-0 font-semibold tabular-nums text-primary">{p.party_code}</span>
-      <span className="truncate">{p.party_name}</span>
+      <span className="shrink-0 font-semibold tabular-nums text-primary">{p.code}</span>
+      <span className="truncate">{p.name}</span>
     </>
   );
 }
 
 const schema = z.object({
-  party_code: z.string().trim().max(64).optional().or(z.literal("")),
-  party_name: z.string().trim().min(1, "Nhập tên đối tượng").max(255),
-  party_type: z.enum(["Customer", "Supplier", "Employee"]),
-  tax_code: z.string().trim().max(32).optional().or(z.literal("")),
-  phone: z.string().trim().max(32).optional().or(z.literal("")),
+  code: z.string().trim().min(1, "Nhập mã đối tượng").max(64),
+  name: z.string().trim().min(1, "Nhập tên đối tượng").max(255),
+  party_type: z.enum(["customer", "supplier", "employee"]),
+  tax_code: z.string().trim().max(64).optional().or(z.literal("")),
+  phone: z.string().trim().max(64).optional().or(z.literal("")),
   email: z.string().trim().email("Email không hợp lệ").max(255).optional().or(z.literal("")),
 });
 type FormValues = z.infer<typeof schema>;
@@ -66,7 +80,7 @@ export type PartyFormDialogProps = {
   /** Điền sẵn tên (từ khoá gõ ở LinkField). */
   defaultName?: string;
   /** Loại đối tượng mặc định khi tạo. */
-  defaultType?: "Customer" | "Supplier" | "Employee";
+  defaultType?: PartyType;
   onSaved: (record: PartyLite) => void;
 };
 
@@ -78,7 +92,7 @@ export function PartyFormDialog({
   mode = "create",
   party,
   defaultName,
-  defaultType = "Customer",
+  defaultType = "customer",
   onSaved,
 }: PartyFormDialogProps) {
   const qc = useQueryClient();
@@ -87,9 +101,9 @@ export function PartyFormDialog({
   const form = useForm<FormValues>({
     resolver: zodResolver(schema),
     defaultValues: {
-      party_code: party?.party_code ?? "",
-      party_name: party?.party_name ?? defaultName ?? "",
-      party_type: (party?.party_type as FormValues["party_type"]) ?? defaultType,
+      code: party?.code ?? "",
+      name: party?.name ?? defaultName ?? "",
+      party_type: coerceType(party?.party_type, defaultType),
       tax_code: party?.tax_code ?? "",
       phone: party?.phone ?? "",
       email: party?.email ?? "",
@@ -105,8 +119,8 @@ export function PartyFormDialog({
 
   async function onSubmit(values: FormValues) {
     const payload = {
-      party_code: values.party_code?.trim() || undefined,
-      party_name: values.party_name,
+      code: values.code.trim(),
+      name: values.name,
       party_type: values.party_type,
       tax_code: values.tax_code?.trim() || null,
       phone: values.phone?.trim() || null,
@@ -139,12 +153,13 @@ export function PartyFormDialog({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-[160px_1fr]">
           <div className="space-y-1.5">
             <Label htmlFor="party-code">Mã đối tượng</Label>
-            <Input id="party-code" placeholder="Tự sinh nếu bỏ trống" {...register("party_code")} />
+            <Input id="party-code" placeholder="Vd KH001" {...register("code")} />
+            {errors.code && <p className="text-xs text-danger">{errors.code.message}</p>}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="party-name">Tên đối tượng</Label>
-            <Input id="party-name" placeholder="Vd Công ty TNHH ABC" {...register("party_name")} />
-            {errors.party_name && <p className="text-xs text-danger">{errors.party_name.message}</p>}
+            <Input id="party-name" placeholder="Vd Công ty TNHH ABC" {...register("name")} />
+            {errors.name && <p className="text-xs text-danger">{errors.name.message}</p>}
           </div>
         </div>
 
