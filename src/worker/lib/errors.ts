@@ -38,7 +38,22 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ACCOUNT_HAS_GL: "Tài khoản đã phát sinh sổ cái — không được đổi mã/số hiệu/loại.",
   ACCOUNT_IN_USE: "Tài khoản đã phát sinh sổ cái hoặc còn tài khoản con, không thể xóa.",
   ACCOUNT_PARENT_NOT_FOUND: "Tài khoản cha không tồn tại (hoặc khác công ty).",
+  ACCOUNT_IS_GROUP: "Tài khoản tổng hợp (cấp cha) không được hạch toán trực tiếp.",
   ALREADY_SETUP: "Hệ thống đã được khởi tạo.",
+  // --- Chứng từ / bút toán kép ---
+  VOUCHER_NOT_FOUND: "Không tìm thấy chứng từ.",
+  VOUCHER_NOT_DRAFT: "Chỉ sửa được chứng từ ở trạng thái nháp.",
+  VOUCHER_ALREADY_POSTED: "Chứng từ đã ghi sổ (hoặc đã hủy), không thể ghi sổ lại.",
+  VOUCHER_NOT_POSTED: "Chỉ hủy được chứng từ đã ghi sổ.",
+  VOUCHER_NOT_BALANCED: "Chứng từ không cân: tổng Nợ phải bằng tổng Có và lớn hơn 0.",
+  APPROVAL_REQUIRED: "Chứng từ cần được duyệt trước khi ghi sổ.",
+  // --- Kỳ / niên độ / khóa sổ ---
+  PERIOD_NOT_FOUND: "Không có kỳ kế toán chứa ngày hạch toán.",
+  PERIOD_CLOSED: "Kỳ kế toán đã đóng, không thể ghi sổ/hủy chứng từ.",
+  FISCAL_YEAR_NOT_FOUND: "Không có niên độ kế toán chứa ngày hạch toán.",
+  FISCAL_YEAR_CLOSED: "Niên độ kế toán đã đóng, không thể ghi sổ.",
+  BOOKS_CLOSED: "Sổ đã khóa đến ngày này, không thể ghi sổ/hủy chứng từ.",
+  MISSING_REASON: "Vui lòng nhập lý do.",
   INTERNAL: "Đã có lỗi xảy ra, vui lòng thử lại.",
 };
 

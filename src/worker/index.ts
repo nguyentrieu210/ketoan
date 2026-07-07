@@ -5,6 +5,8 @@ import { authRoutes } from "./routes/auth";
 import { companyRoutes } from "./routes/companies";
 import { accountRoutes } from "./routes/accounts";
 import { setupRoutes } from "./routes/setup";
+import { voucherRoutes } from "./routes/vouchers";
+import { glRoutes, trialBalanceRoutes } from "./routes/gl";
 
 const app = new Hono<AppEnv>();
 
@@ -26,6 +28,9 @@ app.route("/api/setup", setupRoutes);
 app.route("/api/auth", authRoutes);
 app.route("/api/companies", companyRoutes);
 app.route("/api/accounts", accountRoutes);
+app.route("/api/vouchers", voucherRoutes);
+app.route("/api/gl", glRoutes);
+app.route("/api/trial-balance", trialBalanceRoutes);
 
 // Catch-all 404 chuẩn envelope.
 app.all("/api/*", (c) => c.json({ ok: false, error: { code: "NOT_FOUND", message: "Không tìm thấy API." } }, 404));

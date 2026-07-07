@@ -19,6 +19,72 @@ const OWNER_PASSWORD = "KeToan@123";
 const OWNER_NAME = "Chủ tài khoản";
 const SEED_ROLE_CODES = ["tenant_admin", "chief_accountant"];
 
+// Niên độ + 12 kỳ tháng năm 2026 (2026 không nhuận → tháng 2 có 28 ngày).
+const FY_CODE = "2026";
+const FY_START = "2026-01-01";
+const FY_END = "2026-12-31";
+const MONTH_LAST_DAY = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * Seed niên độ 2026 + 12 kỳ tháng cho 1 company — IDEMPOTENT.
+ * Trả về statements để nhồi chung 1 batch (chỉ những gì còn thiếu).
+ */
+async function buildCalendarStmts(
+  cdb: D1Database,
+  companyId: string,
+  now: string,
+): Promise<{ stmts: D1PreparedStatement[]; fiscalYearId: string; periodsCreated: number }> {
+  const stmts: D1PreparedStatement[] = [];
+
+  // Niên độ (UNIQUE company_id, code) — tạo nếu chưa có.
+  let fy = await one<{ id: string }>(
+    cdb,
+    "SELECT id FROM fiscal_years WHERE company_id = ? AND code = ?",
+    companyId, FY_CODE,
+  );
+  let fiscalYearId: string;
+  if (fy) {
+    fiscalYearId = fy.id;
+  } else {
+    fiscalYearId = genId("fy");
+    stmts.push(
+      cdb
+        .prepare(
+          `INSERT INTO fiscal_years (id, company_id, code, start_date, end_date, status, created_at, updated_at)
+           VALUES (?,?,?,?,?, 'open', ?, ?)`,
+        )
+        .bind(fiscalYearId, companyId, FY_CODE, FY_START, FY_END, now, now),
+    );
+  }
+
+  // 12 kỳ tháng (UNIQUE company_id, fiscal_year_id, period_type, period_no) — thêm kỳ còn thiếu.
+  const existing = await all<{ period_no: number }>(
+    cdb,
+    "SELECT period_no FROM accounting_periods WHERE company_id = ? AND fiscal_year_id = ? AND period_type = 'month'",
+    companyId, fiscalYearId,
+  );
+  const have = new Set(existing.map((r) => r.period_no));
+  let periodsCreated = 0;
+  for (let m = 1; m <= 12; m++) {
+    if (have.has(m)) continue;
+    const start = `${FY_CODE}-${pad2(m)}-01`;
+    const end = `${FY_CODE}-${pad2(m)}-${pad2(MONTH_LAST_DAY[m - 1])}`;
+    stmts.push(
+      cdb
+        .prepare(
+          `INSERT INTO accounting_periods
+             (id, company_id, fiscal_year_id, period_type, period_no, start_date, end_date, status, created_at, updated_at)
+           VALUES (?,?,?, 'month', ?,?,?, 'open', ?, ?)`,
+        )
+        .bind(genId("prd"), companyId, fiscalYearId, m, start, end, now, now),
+    );
+    periodsCreated++;
+  }
+
+  return { stmts, fiscalYearId, periodsCreated };
+}
+
 /** ~10 tài khoản TT99 lõi (đủ để smoke ledger sau này). is_group=0 (hạch toán trực tiếp). */
 const COA_SEED: Array<{
   code: string;
@@ -43,17 +109,30 @@ setupRoutes.post("/", async (c) => {
   const pdb = c.env.PLATFORM_DB;
   const cdb = c.env.CUSTOMER_DB;
 
-  // Idempotent: đã có user → không seed lại.
+  // Idempotent: đã có user → không seed user/company lại, nhưng vẫn TOP-UP niên độ/kỳ.
   const existing = await one<{ n: number }>(pdb, "SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL");
   if (existing && existing.n > 0) {
     const owner = await one<{ id: string; email: string }>(
       pdb,
       "SELECT id, email FROM users ORDER BY created_at ASC LIMIT 1",
     );
+    // Bảo đảm mọi company hiện có đều có niên độ 2026 + 12 kỳ (idempotent).
+    const now = nowIso();
+    const companies = await all<{ id: string }>(cdb, "SELECT id FROM companies WHERE deleted_at IS NULL");
+    let fiscalYearId: string | null = null;
+    let periodsCreated = 0;
+    for (const co of companies) {
+      const cal = await buildCalendarStmts(cdb, co.id, now);
+      if (cal.stmts.length > 0) await cdb.batch(cal.stmts);
+      if (!fiscalYearId) fiscalYearId = cal.fiscalYearId;
+      periodsCreated += cal.periodsCreated;
+    }
     return ok(c, {
       already: true,
-      message: "Hệ thống đã được khởi tạo trước đó.",
+      message: "Hệ thống đã được khởi tạo trước đó (đã kiểm tra/bổ sung niên độ + kỳ).",
       owner: owner ?? null,
+      fiscal_year_id: fiscalYearId,
+      periods_created: periodsCreated,
     });
   }
 
@@ -103,6 +182,11 @@ setupRoutes.post("/", async (c) => {
         .bind(genId("acc"), companyId, a.code, a.number, a.name, a.type, a.root, now, now),
     ),
   ];
+
+  // Niên độ 2026 + 12 kỳ tháng (company mới → chắc chắn chưa có, nhồi chung batch).
+  const cal = await buildCalendarStmts(cdb, companyId, now);
+  customerStmts.push(...cal.stmts);
+
   await cdb.batch(customerStmts);
 
   return ok(
@@ -113,6 +197,8 @@ setupRoutes.post("/", async (c) => {
       roles: roleRows.map((r) => r.code),
       company: { id: companyId, code: "ABC", name: "Công ty ABC" },
       accounts_seeded: COA_SEED.length,
+      fiscal_year: { id: cal.fiscalYearId, code: FY_CODE, start: FY_START, end: FY_END },
+      periods_created: cal.periodsCreated,
       note: "Đăng nhập bằng owner@ketoan.local / KeToan@123, dùng X-Company-Id = company.id.",
     },
     201,
