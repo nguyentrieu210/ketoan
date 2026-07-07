@@ -12,9 +12,26 @@ import type { GlRow } from "../lib/posting";
 const RESOURCE = "GeneralLedger";
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+// Cột GL (alias g) + tên/số hiệu TK (JOIN accounts a) + diễn giải.
+// description: ưu tiên diễn giải theo dòng (accounting_voucher_lines khớp
+// voucher_id + account_id), fallback remarks header (accounting_vouchers).
 const GL_COLS =
-  "id, company_id, voucher_id, voucher_type, voucher_no, posting_date, period_id, account_id, " +
-  "party_type, party_id, debit, credit, is_reversal, created_at";
+  "g.id, g.company_id, g.voucher_id, g.voucher_type, g.voucher_no, g.posting_date, g.period_id, g.account_id, " +
+  "g.party_type, g.party_id, g.debit, g.credit, g.is_reversal, g.created_at, " +
+  "a.account_code AS account_code, a.account_number AS account_number, a.account_name AS account_name, " +
+  "COALESCE(" +
+  "(SELECT l.description FROM accounting_voucher_lines l " +
+  "WHERE l.voucher_id = g.voucher_id AND l.account_id = g.account_id " +
+  "AND l.description IS NOT NULL AND l.description <> '' LIMIT 1), " +
+  "v.remarks) AS description";
+
+// Item GL trả cho FE: shape GlRow cũ + tên TK + diễn giải (SoCaiPage đọc optional).
+type GlListItem = GlRow & {
+  account_code: string;
+  account_number: string | null;
+  account_name: string;
+  description: string | null;
+};
 
 // ---------------------------------------------------------------------------
 // GET /api/gl — sổ cái theo company. Lọc account_id/period/date/party.
@@ -43,60 +60,64 @@ glRoutes.get("/", requirePermission(RESOURCE, "view"), async (c) => {
   const companyId = c.get("companyId");
   const query = parseQuery(c, glQuerySchema);
 
-  const where: string[] = ["company_id = ?"];
+  // WHERE prefix `g.` — vì list query JOIN accounts/vouchers (tránh cột nhập nhằng).
+  const where: string[] = ["g.company_id = ?"];
   const params: unknown[] = [companyId];
   if (query.account_id) {
-    where.push("account_id = ?");
+    where.push("g.account_id = ?");
     params.push(query.account_id);
   }
   if (query.period_id) {
-    where.push("period_id = ?");
+    where.push("g.period_id = ?");
     params.push(query.period_id);
   }
   if (query.voucher_id) {
-    where.push("voucher_id = ?");
+    where.push("g.voucher_id = ?");
     params.push(query.voucher_id);
   }
   if (query.party_type) {
-    where.push("party_type = ?");
+    where.push("g.party_type = ?");
     params.push(query.party_type);
   }
   if (query.party_id) {
-    where.push("party_id = ?");
+    where.push("g.party_id = ?");
     params.push(query.party_id);
   }
   if (query.from) {
-    where.push("posting_date >= ?");
+    where.push("g.posting_date >= ?");
     params.push(query.from);
   }
   if (query.to) {
-    where.push("posting_date <= ?");
+    where.push("g.posting_date <= ?");
     params.push(query.to);
   }
   if (query.include_reversal === "false") {
-    where.push("is_reversal = 0");
+    where.push("g.is_reversal = 0");
   }
   const whereSql = where.join(" AND ");
 
   const totalRow = await one<{ n: number }>(
     db,
-    `SELECT COUNT(*) AS n FROM general_ledger_entries WHERE ${whereSql}`,
+    `SELECT COUNT(*) AS n FROM general_ledger_entries g WHERE ${whereSql}`,
     ...params,
   );
   const total = totalRow?.n ?? 0;
 
-  const items = await all<GlRow>(
+  const items = await all<GlListItem>(
     db,
-    `SELECT ${GL_COLS} FROM general_ledger_entries WHERE ${whereSql}
-      ORDER BY posting_date ASC, created_at ASC LIMIT ? OFFSET ?`,
+    `SELECT ${GL_COLS} FROM general_ledger_entries g
+       JOIN accounts a ON a.id = g.account_id
+       LEFT JOIN accounting_vouchers v ON v.id = g.voucher_id
+      WHERE ${whereSql}
+      ORDER BY g.posting_date ASC, g.created_at ASC LIMIT ? OFFSET ?`,
     ...params, query.limit, query.offset,
   );
 
   // Tổng phát sinh Nợ/Có của tập lọc (verify nhanh).
   const sumRow = await one<{ d: number; cr: number }>(
     db,
-    `SELECT COALESCE(SUM(debit),0) AS d, COALESCE(SUM(credit),0) AS cr
-       FROM general_ledger_entries WHERE ${whereSql}`,
+    `SELECT COALESCE(SUM(g.debit),0) AS d, COALESCE(SUM(g.credit),0) AS cr
+       FROM general_ledger_entries g WHERE ${whereSql}`,
     ...params,
   );
 

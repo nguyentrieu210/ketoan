@@ -42,6 +42,7 @@ type GlEntry = {
   credit: number;
   is_reversal: number;
   created_at: string;
+  description: string | null;
 };
 
 reportRoutes.get("/general-ledger", requirePermission(RESOURCE, "view"), async (c) => {
@@ -68,31 +69,42 @@ reportRoutes.get("/general-ledger", requirePermission(RESOURCE, "view"), async (
     opening = op?.net ?? 0;
   }
 
-  const where: string[] = ["company_id = ?", "account_id = ?"];
+  // WHERE prefix `g.` — entries query JOIN vouchers để lấy diễn giải.
+  const where: string[] = ["g.company_id = ?", "g.account_id = ?"];
   const params: unknown[] = [companyId, query.account_id];
   if (query.from) {
-    where.push("posting_date >= ?");
+    where.push("g.posting_date >= ?");
     params.push(query.from);
   }
   if (query.to) {
-    where.push("posting_date <= ?");
+    where.push("g.posting_date <= ?");
     params.push(query.to);
   }
   const whereSql = where.join(" AND ");
 
   const totalRow = await one<{ n: number }>(
     db,
-    `SELECT COUNT(*) AS n FROM general_ledger_entries WHERE ${whereSql}`,
+    `SELECT COUNT(*) AS n FROM general_ledger_entries g WHERE ${whereSql}`,
     ...params,
   );
   const total = totalRow?.n ?? 0;
 
+  // description: ưu tiên diễn giải theo dòng (khớp voucher_id + account_id),
+  // fallback remarks header (accounting_vouchers) — để cột Diễn giải có chữ.
   const entries = await all<GlEntry>(
     db,
-    `SELECT id, voucher_id, voucher_type, voucher_no, posting_date, account_id, party_type, party_id,
-            debit, credit, is_reversal, created_at
-       FROM general_ledger_entries WHERE ${whereSql}
-      ORDER BY posting_date ASC, created_at ASC LIMIT ? OFFSET ?`,
+    `SELECT g.id, g.voucher_id, g.voucher_type, g.voucher_no, g.posting_date, g.account_id,
+            g.party_type, g.party_id, g.debit, g.credit, g.is_reversal, g.created_at,
+            COALESCE(
+              (SELECT l.description FROM accounting_voucher_lines l
+                WHERE l.voucher_id = g.voucher_id AND l.account_id = g.account_id
+                  AND l.description IS NOT NULL AND l.description <> '' LIMIT 1),
+              v.remarks
+            ) AS description
+       FROM general_ledger_entries g
+       LEFT JOIN accounting_vouchers v ON v.id = g.voucher_id
+      WHERE ${whereSql}
+      ORDER BY g.posting_date ASC, g.created_at ASC LIMIT ? OFFSET ?`,
     ...params, query.limit, query.offset,
   );
 
