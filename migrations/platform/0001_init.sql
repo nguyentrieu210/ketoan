@@ -1,0 +1,2 @@
+-- Platform DB (license/control-plane). Thêm bảng theo SAAS_PLATFORM_OPERATIONS.md nếu là control plane.
+-- Tối thiểu app thường: users, roles, role_permissions, sessions, audit_logs.

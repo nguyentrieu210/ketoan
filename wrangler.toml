@@ -1,0 +1,26 @@
+name = "ketoan-prod"
+main = "src/worker/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist/frontend"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "PLATFORM_DB"
+database_name = "ketoan-platform"
+database_id = "REPLACE_ME_wrangler_d1_create"
+
+[[d1_databases]]
+binding = "CUSTOMER_DB"
+database_name = "ketoan-customer"
+database_id = "REPLACE_ME_wrangler_d1_create"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "ketoan-files"
+
+[vars]
+APP_VERSION = "0.1.0"

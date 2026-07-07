@@ -1,0 +1,1 @@
+-- Customer DB (dữ liệu nghiệp vụ). Thêm bảng entity theo BRD.
