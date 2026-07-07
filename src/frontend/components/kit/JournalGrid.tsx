@@ -1,11 +1,10 @@
-import { useMemo, useState } from "react";
-import { Check, ChevronsUpDown, Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { deburr, formatMoneyInput, parseMoney } from "@/shared/format";
+import { formatMoneyInput, parseMoney } from "@/shared/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { LinkField } from "@/components/kit/LinkField";
+import { AccountFormDialog, renderAccountOption, type AccountLite } from "@/components/forms/AccountFormDialog";
 
 /** Dòng hạch toán phía client (key riêng để React ổn định khi thêm/xóa). */
 export type JournalLine = {
@@ -16,7 +15,7 @@ export type JournalLine = {
   description: string;
 };
 
-/** Tài khoản chọn được (is_group=0, active) cho account picker. */
+/** Tài khoản chọn được (is_group=0, active) — seed cho LinkField (khớp AccountLite). */
 export type AccountOption = {
   id: string;
   account_code: string;
@@ -32,84 +31,39 @@ export function emptyLine(): JournalLine {
   return { key: `ln_${_seq}_${rnd}`, account_id: "", debit: 0, credit: 0, description: "" };
 }
 
-function accNo(a: AccountOption): string {
-  return a.account_number ?? a.account_code;
-}
-
-/** Popover + Command tìm TK theo số hiệu / tên (bỏ dấu). */
-function AccountPicker({
+/**
+ * Ô chọn tài khoản kiểu ERPNext: LinkField accounts (lọc is_group=0, active) + tạo nhanh.
+ * Tìm không thấy → "➕ Tạo tài khoản '<từ khoá>'" → mở form gốc COA → tạo TK CHI TIẾT
+ * (lockIsGroup) → tự chọn vào dòng.
+ */
+function AccountLink({
   value,
-  accounts,
-  loading,
+  seed,
   disabled,
   onSelect,
 }: {
   value: string;
-  accounts: AccountOption[];
-  loading?: boolean;
+  seed?: AccountLite[];
   disabled?: boolean;
   onSelect: (id: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const selected = accounts.find((a) => a.id === value);
-
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          role="combobox"
-          disabled={disabled}
-          className={cn(
-            "h-9 w-full justify-between gap-1 px-2 font-normal",
-            !selected && "text-muted-foreground",
-          )}
-        >
-          <span className="truncate">
-            {selected ? (
-              <>
-                <span className="font-semibold tabular-nums text-primary">{accNo(selected)}</span>
-                <span className="ml-1.5 text-foreground">{selected.account_name}</span>
-              </>
-            ) : (
-              "Chọn tài khoản"
-            )}
-          </span>
-          <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent className="w-[min(28rem,90vw)] p-0" align="start">
-        <Command
-          filter={(val, search) => {
-            // val đã ghép sẵn (số hiệu + tên + bỏ dấu); so khớp cả không dấu.
-            const q = deburr(search).toLowerCase();
-            return val.toLowerCase().includes(q) ? 1 : 0;
-          }}
-        >
-          <CommandInput placeholder="Tìm số hiệu / tên tài khoản…" />
-          <CommandList>
-            <CommandEmpty>{loading ? "Đang tải tài khoản…" : "Không tìm thấy tài khoản."}</CommandEmpty>
-            <CommandGroup>
-              {accounts.map((a) => (
-                <CommandItem
-                  key={a.id}
-                  value={`${accNo(a)} ${a.account_name} ${deburr(a.account_name)}`}
-                  onSelect={() => {
-                    onSelect(a.id);
-                    setOpen(false);
-                  }}
-                >
-                  <Check className={cn("size-4", a.id === value ? "opacity-100" : "opacity-0")} />
-                  <span className="font-semibold tabular-nums text-primary">{accNo(a)}</span>
-                  <span className="truncate">{a.account_name}</span>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+    <LinkField<AccountLite>
+      resource="accounts"
+      value={value}
+      onChange={(id) => onSelect(id)}
+      params={{ is_group: "0", status: "active" }}
+      seedRecords={seed}
+      renderOption={renderAccountOption}
+      placeholder="Chọn tài khoản"
+      searchPlaceholder="Tìm số hiệu / tên tài khoản…"
+      emptyText="Không tìm thấy tài khoản."
+      createLabel="Tạo tài khoản"
+      disabled={disabled}
+      createForm={(query, onCreated) => (
+        <AccountFormDialog mode="create" defaultName={query} defaultIsGroup={false} lockIsGroup onSaved={(rec) => onCreated(rec)} />
+      )}
+    />
   );
 }
 
@@ -140,7 +94,9 @@ function MoneyInput({
 export type JournalGridProps = {
   lines: JournalLine[];
   onChange: (lines: JournalLine[]) => void;
+  /** Tài khoản đã nạp sẵn (seed cho picker — hiện nhãn tức thì, LinkField vẫn tự search server). */
   accounts: AccountOption[];
+  /** Giữ tương thích chữ ký cũ (không còn dùng — LinkField tự tải). */
   accountsLoading?: boolean;
   /** Chỉ đọc (chứng từ đã ghi sổ / hủy / chờ duyệt). */
   disabled?: boolean;
@@ -153,7 +109,7 @@ export type JournalGridProps = {
  * Ràng buộc UX: mỗi dòng chỉ nhập Nợ HOẶC Có (gõ bên này khóa bên kia);
  * ép ≥1 dòng (không xóa dòng cuối cùng); account picker chỉ TK is_group=0.
  */
-export function JournalGrid({ lines, onChange, accounts, accountsLoading, disabled, mobile }: JournalGridProps) {
+export function JournalGrid({ lines, onChange, accounts, disabled, mobile }: JournalGridProps) {
   const patch = (key: string, part: Partial<JournalLine>) =>
     onChange(lines.map((l) => (l.key === key ? { ...l, ...part } : l)));
 
@@ -182,7 +138,7 @@ export function JournalGrid({ lines, onChange, accounts, accountsLoading, disabl
                 </button>
               )}
             </div>
-            <AccountPicker value={l.account_id} accounts={accounts} loading={accountsLoading} disabled={disabled} onSelect={(id) => patch(l.key, { account_id: id })} />
+            <AccountLink value={l.account_id} seed={accounts} disabled={disabled} onSelect={(id) => patch(l.key, { account_id: id })} />
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="text-xs text-muted-foreground">Nợ</label>
@@ -230,7 +186,7 @@ export function JournalGrid({ lines, onChange, accounts, accountsLoading, disabl
               <tr key={l.key} className="border-b border-border last:border-0">
                 <td className="px-2 py-1.5 text-center text-muted-foreground tabular-nums">{i + 1}</td>
                 <td className="min-w-[16rem] px-2 py-1.5">
-                  <AccountPicker value={l.account_id} accounts={accounts} loading={accountsLoading} disabled={disabled} onSelect={(id) => patch(l.key, { account_id: id })} />
+                  <AccountLink value={l.account_id} seed={accounts} disabled={disabled} onSelect={(id) => patch(l.key, { account_id: id })} />
                 </td>
                 <td className="px-2 py-1.5">
                   <MoneyInput value={l.debit} disabled={disabled || l.credit > 0} onChange={(n) => setDebit(l.key, n)} />

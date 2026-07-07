@@ -10,7 +10,6 @@ import {
   type RowSelectionState,
 } from "@tanstack/react-table";
 import { ChevronRight, ChevronDown, Plus, Pencil, RefreshCw, ListTree, Search } from "lucide-react";
-import { toast } from "sonner";
 import { api } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -18,11 +17,13 @@ import { accountTypeLabel, rootTypeTone } from "@/shared/format";
 import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/kit/PageHeader";
 import { StateBlock, type ViewState } from "@/components/kit/StateBlock";
+import { AccountFormDialog, type AccountLite } from "@/components/forms/AccountFormDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { Dialog } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
@@ -86,6 +87,8 @@ export default function AccountsPage() {
   const [q, setQ] = useState("");
   const [expanded, setExpanded] = useState<ExpandedState>(true);
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  /** Form thêm/sửa tài khoản (null = đóng). */
+  const [form, setForm] = useState<{ mode: "create" | "edit"; account: AccountLite | null } | null>(null);
 
   const filtersActive = rootType !== ALL || isGroup !== ALL || q.trim() !== "";
 
@@ -179,6 +182,23 @@ export default function AccountsPage() {
       cell: ({ row }) => <GlBadge hasGl={row.original.has_gl} />,
       size: 110,
     },
+    {
+      id: "actions",
+      header: "",
+      cell: ({ row }) => (
+        <div className="flex justify-end">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Sửa tài khoản"
+            onClick={() => setForm({ mode: "edit", account: row.original })}
+          >
+            <Pencil className="size-4" />
+          </Button>
+        </div>
+      ),
+      size: 56,
+    },
   ], []);
 
   const table = useReactTable({
@@ -219,7 +239,7 @@ export default function AccountsPage() {
         title="Hệ thống tài khoản"
         subtitle="Danh mục / Hệ thống tài khoản (COA)"
         actions={
-          <Button onClick={() => toast.info("Thêm tài khoản — đang xây (slice chỉ đọc).")}>
+          <Button onClick={() => setForm({ mode: "create", account: null })}>
             <Plus className="size-4" /> Thêm tài khoản
           </Button>
         }
@@ -258,7 +278,18 @@ export default function AccountsPage() {
       {selectedCount > 0 && (
         <div className="flex items-center gap-3 rounded-lg border border-border bg-accent/40 px-3 py-2 text-sm">
           <span className="font-medium">{selectedCount} đã chọn</span>
-          <Button variant="ghost" size="sm" disabled><Pencil className="size-4" /> Sửa (đang xây)</Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={selectedCount !== 1}
+            onClick={() => {
+              const id = Object.keys(rowSelection)[0];
+              const found = flat.find((f) => f.node.id === id)?.node;
+              if (found) setForm({ mode: "edit", account: found });
+            }}
+          >
+            <Pencil className="size-4" /> Sửa
+          </Button>
           <Button variant="ghost" size="sm" onClick={() => setRowSelection({})}>Bỏ chọn</Button>
         </div>
       )}
@@ -284,9 +315,14 @@ export default function AccountsPage() {
                     </div>
                     <div className="mt-0.5 truncate text-sm">{node.account_name}</div>
                   </div>
-                  <Badge className={cn("shrink-0 font-medium", rootTypeTone(node.root_type))}>
-                    {accountTypeLabel(node.account_type, node.root_type)}
-                  </Badge>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Badge className={cn("font-medium", rootTypeTone(node.root_type))}>
+                      {accountTypeLabel(node.account_type, node.root_type)}
+                    </Badge>
+                    <Button variant="ghost" size="icon" className="size-8" aria-label="Sửa tài khoản" onClick={() => setForm({ mode: "edit", account: node })}>
+                      <Pencil className="size-4" />
+                    </Button>
+                  </div>
                 </div>
               </Card>
             ))}
@@ -321,8 +357,19 @@ export default function AccountsPage() {
 
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <ListTree className="size-3.5" />
-        {flat.length} tài khoản · chỉ đọc (thêm/sửa/xóa ở phase sau)
+        {flat.length} tài khoản · thêm / sửa tại chỗ (xóa hàng loạt ở phase sau)
       </div>
+
+      {/* Form gốc COA (thêm/sửa) — AccountsPage làm chủ <Dialog>, AccountFormDialog trả <DialogContent>. */}
+      <Dialog open={!!form} onOpenChange={(o) => { if (!o) setForm(null); }}>
+        {form && (
+          <AccountFormDialog
+            mode={form.mode}
+            account={form.account}
+            onSaved={() => { setForm(null); void query.refetch(); }}
+          />
+        )}
+      </Dialog>
     </div>
   );
 }
