@@ -1,7 +1,15 @@
 import { Hono } from "hono";
+import type { AppEnv } from "./types";
+import { fromError } from "./lib/respond";
+import { authRoutes } from "./routes/auth";
+import { companyRoutes } from "./routes/companies";
+import { accountRoutes } from "./routes/accounts";
+import { setupRoutes } from "./routes/setup";
 
-type Env = { PLATFORM_DB: D1Database; CUSTOMER_DB: D1Database; FILES: R2Bucket; APP_VERSION?: string };
-const app = new Hono<{ Bindings: Env }>();
+const app = new Hono<AppEnv>();
+
+// Lỗi tập trung → response chuẩn { ok:false, error:{code,message} } tiếng Việt.
+app.onError((e, c) => fromError(c as never, e));
 
 // Health THẬT: SELECT 1 trên cả 2 DB + R2 head (smoke test mới có ý nghĩa — RULES.md).
 app.get("/api/health", async (c) => {
@@ -13,7 +21,13 @@ app.get("/api/health", async (c) => {
   return c.json({ ok, data: out }, ok ? 200 : 503);
 });
 
-// TODO (PHA 5): auth, permission server-side, crudFactory, license check, /api/platform/* (HMAC).
-app.get("/api/*", (c) => c.json({ ok: false, error: { code: "NOT_FOUND", message: "Chưa cài route" } }, 404));
+// ---- API routes ----
+app.route("/api/setup", setupRoutes);
+app.route("/api/auth", authRoutes);
+app.route("/api/companies", companyRoutes);
+app.route("/api/accounts", accountRoutes);
+
+// Catch-all 404 chuẩn envelope.
+app.all("/api/*", (c) => c.json({ ok: false, error: { code: "NOT_FOUND", message: "Không tìm thấy API." } }, 404));
 
 export default app;
