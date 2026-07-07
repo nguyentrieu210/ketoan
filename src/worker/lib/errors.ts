@@ -50,10 +50,25 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // --- Kỳ / niên độ / khóa sổ ---
   PERIOD_NOT_FOUND: "Không có kỳ kế toán chứa ngày hạch toán.",
   PERIOD_CLOSED: "Kỳ kế toán đã đóng, không thể ghi sổ/hủy chứng từ.",
+  PERIOD_ALREADY_CLOSED: "Kỳ kế toán đã ở trạng thái đóng.",
+  PERIOD_ALREADY_OPEN: "Kỳ kế toán đang mở, không cần mở lại.",
   FISCAL_YEAR_NOT_FOUND: "Không có niên độ kế toán chứa ngày hạch toán.",
   FISCAL_YEAR_CLOSED: "Niên độ kế toán đã đóng, không thể ghi sổ.",
   BOOKS_CLOSED: "Sổ đã khóa đến ngày này, không thể ghi sổ/hủy chứng từ.",
+  CLOSING_DATE_BACKWARD: "Ngày khóa sổ chỉ được dời tiến, không lùi về trước ngày đã khóa.",
   MISSING_REASON: "Vui lòng nhập lý do.",
+  // --- Đối tượng (KH/NCC/NV) ---
+  PARTY_NOT_FOUND: "Không tìm thấy đối tượng.",
+  PARTY_IN_USE: "Đối tượng đã phát sinh chứng từ, không thể xóa.",
+  // --- Kết chuyển lãi lỗ (period allocation) ---
+  TARGET_ACCOUNT_NOT_FOUND: "Không tìm thấy tài khoản kết chuyển (911/4212) để hạch toán.",
+  PERIOD_ALREADY_ALLOCATED: "Kỳ này đã kết chuyển lãi lỗ (đã có chứng từ PA ghi sổ).",
+  // --- Duyệt chứng từ ---
+  NOT_PENDING: "Chứng từ không ở trạng thái chờ duyệt.",
+  APPROVAL_ROLE_MISMATCH: "Bạn không phải người duyệt của cấp hiện hành.",
+  APPROVAL_RULE_NOT_FOUND: "Không tìm thấy quy tắc duyệt.",
+  // --- Báo cáo ---
+  REPORT_CODE_INVALID: "Mã báo cáo không hợp lệ.",
   INTERNAL: "Đã có lỗi xảy ra, vui lòng thử lại.",
 };
 

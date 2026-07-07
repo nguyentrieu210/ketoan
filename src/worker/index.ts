@@ -7,6 +7,13 @@ import { accountRoutes } from "./routes/accounts";
 import { setupRoutes } from "./routes/setup";
 import { voucherRoutes } from "./routes/vouchers";
 import { glRoutes, trialBalanceRoutes } from "./routes/gl";
+import { partyRoutes } from "./routes/parties";
+import { periodRoutes } from "./routes/periods";
+import { closingRoutes } from "./routes/closing";
+import { allocationRoutes } from "./routes/allocation";
+import { voucherApprovalRoutes, approvalRuleRoutes } from "./routes/approval";
+import { reportRoutes } from "./routes/reports";
+import { dashboardRoutes } from "./routes/dashboard";
 
 const app = new Hono<AppEnv>();
 
@@ -29,8 +36,18 @@ app.route("/api/auth", authRoutes);
 app.route("/api/companies", companyRoutes);
 app.route("/api/accounts", accountRoutes);
 app.route("/api/vouchers", voucherRoutes);
+// Duyệt chứng từ (submit/approve/reject) mount THÊM cùng prefix /api/vouchers — Hono thử tuần tự,
+// các path /:id/submit|approve|reject không khớp voucherRoutes nên rơi xuống đây.
+app.route("/api/vouchers", voucherApprovalRoutes);
 app.route("/api/gl", glRoutes);
 app.route("/api/trial-balance", trialBalanceRoutes);
+app.route("/api/parties", partyRoutes);
+app.route("/api/periods", periodRoutes);
+app.route("/api/books-closing", closingRoutes);
+app.route("/api/period-allocation", allocationRoutes);
+app.route("/api/approval-rules", approvalRuleRoutes);
+app.route("/api/reports", reportRoutes);
+app.route("/api/dashboard", dashboardRoutes);
 
 // Catch-all 404 chuẩn envelope.
 app.all("/api/*", (c) => c.json({ ok: false, error: { code: "NOT_FOUND", message: "Không tìm thấy API." } }, 404));

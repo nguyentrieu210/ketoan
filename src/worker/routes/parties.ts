@@ -1,0 +1,314 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import type { AppEnv } from "../types";
+import { ok } from "../lib/respond";
+import { ApiError } from "../lib/errors";
+import { one, all, run } from "../lib/db";
+import { genId } from "../lib/id";
+import { nowIso } from "../lib/time";
+import { writeAudit } from "../lib/audit";
+import { parseBody, parseQuery } from "../lib/validate";
+import { authMiddleware } from "../middleware/auth";
+import { requirePermission } from "../middleware/permission";
+import { resolveCompany } from "../middleware/company";
+
+const RESOURCE = "Party";
+
+const PARTY_TYPE = z.enum(["customer", "supplier", "employee", "other"]);
+
+type PartyRow = {
+  id: string;
+  company_id: string;
+  party_type: string;
+  code: string;
+  name: string;
+  tax_code: string | null;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  status: string;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+const SELECT_COLS =
+  "id, company_id, party_type, code, name, tax_code, phone, email, address, status, deleted_at, created_at, updated_at";
+
+function ipOf(c: { req: { header: (k: string) => string | undefined } }): string | null {
+  return c.req.header("cf-connecting-ip") ?? null;
+}
+
+/** Đã phát sinh chứng từ chưa (chặn xóa) — dò party_id ở header + line chứng từ. */
+async function partyHasVoucher(db: D1Database, companyId: string, partyId: string): Promise<boolean> {
+  const hdr = await one<{ n: number }>(
+    db,
+    "SELECT COUNT(*) AS n FROM accounting_vouchers WHERE company_id = ? AND party_id = ?",
+    companyId, partyId,
+  );
+  if (hdr && hdr.n > 0) return true;
+  const line = await one<{ n: number }>(
+    db,
+    "SELECT COUNT(*) AS n FROM general_ledger_entries WHERE company_id = ? AND party_id = ?",
+    companyId, partyId,
+  );
+  return !!line && line.n > 0;
+}
+
+export const partyRoutes = new Hono<AppEnv>();
+
+// Mọi route: đăng nhập + resolve company (X-Company-Id / ?company_id).
+partyRoutes.use("*", authMiddleware);
+partyRoutes.use("*", resolveCompany);
+
+// ---------------------------------------------------------------------------
+// GET / — danh sách đối tượng của company. Lọc party_type + tìm kiếm (code/name/tax/phone).
+// ---------------------------------------------------------------------------
+const listQuerySchema = z.object({
+  company_id: z.string().optional(), // đọc bởi resolveCompany
+  party_type: PARTY_TYPE.optional(),
+  status: z.enum(["active", "inactive"]).optional(),
+  q: z.string().trim().optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional().default(200),
+  offset: z.coerce.number().int().min(0).optional().default(0),
+});
+
+partyRoutes.get("/", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const query = parseQuery(c, listQuerySchema);
+
+  const where: string[] = ["company_id = ?", "deleted_at IS NULL"];
+  const params: unknown[] = [companyId];
+  if (query.party_type) {
+    where.push("party_type = ?");
+    params.push(query.party_type);
+  }
+  if (query.status) {
+    where.push("status = ?");
+    params.push(query.status);
+  }
+  if (query.q && query.q.trim()) {
+    where.push("(code LIKE ? OR name LIKE ? OR tax_code LIKE ? OR phone LIKE ?)");
+    const like = `%${query.q.trim()}%`;
+    params.push(like, like, like, like);
+  }
+  const whereSql = where.join(" AND ");
+
+  const totalRow = await one<{ n: number }>(
+    db,
+    `SELECT COUNT(*) AS n FROM parties WHERE ${whereSql}`,
+    ...params,
+  );
+  const total = totalRow?.n ?? 0;
+
+  const items = await all<PartyRow>(
+    db,
+    `SELECT ${SELECT_COLS} FROM parties WHERE ${whereSql}
+      ORDER BY party_type ASC, code ASC LIMIT ? OFFSET ?`,
+    ...params, query.limit, query.offset,
+  );
+
+  return ok(c, {
+    items,
+    total,
+    limit: query.limit,
+    offset: query.offset,
+    has_more: query.offset + items.length < total,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /:id — chi tiết 1 đối tượng.
+// ---------------------------------------------------------------------------
+partyRoutes.get("/:id", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const row = await one<PartyRow>(
+    db,
+    `SELECT ${SELECT_COLS} FROM parties WHERE id = ? AND company_id = ? AND deleted_at IS NULL`,
+    c.req.param("id"), companyId,
+  );
+  if (!row) throw new ApiError("PARTY_NOT_FOUND", 404);
+  return ok(c, { item: row });
+});
+
+// ---------------------------------------------------------------------------
+// POST / — tạo đối tượng. UNIQUE(company_id, party_type, code).
+// ---------------------------------------------------------------------------
+const createSchema = z.object({
+  party_type: PARTY_TYPE,
+  code: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(255),
+  tax_code: z.string().trim().max(64).nullable().optional(),
+  phone: z.string().trim().max(64).nullable().optional(),
+  email: z.string().trim().max(255).nullable().optional(),
+  address: z.string().trim().max(500).nullable().optional(),
+  status: z.enum(["active", "inactive"]).optional(),
+});
+
+partyRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const body = await parseBody(c, createSchema);
+
+  const dup = await one<{ id: string }>(
+    db,
+    "SELECT id FROM parties WHERE company_id = ? AND party_type = ? AND code = ?",
+    companyId, body.party_type, body.code,
+  );
+  if (dup) throw new ApiError("UNIQUE_CONFLICT", 409, "Mã đối tượng đã tồn tại (theo loại đối tượng).");
+
+  const id = genId("pty");
+  const now = nowIso();
+  await run(
+    db,
+    `INSERT INTO parties
+       (id, company_id, party_type, code, name, tax_code, phone, email, address, status, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    id,
+    companyId,
+    body.party_type,
+    body.code,
+    body.name,
+    body.tax_code ?? null,
+    body.phone ?? null,
+    body.email ?? null,
+    body.address ?? null,
+    body.status ?? "active",
+    now,
+    now,
+  );
+
+  const created = await one<PartyRow>(db, `SELECT ${SELECT_COLS} FROM parties WHERE id = ?`, id);
+  await writeAudit(c.env.PLATFORM_DB, {
+    action: "party.create",
+    actor_user_id: user.id,
+    target_type: "Party",
+    target_id: id,
+    company_id: companyId,
+    after: created,
+    ip: ipOf(c),
+  });
+  return ok(c, { item: created }, 201);
+});
+
+// ---------------------------------------------------------------------------
+// PUT /:id — cập nhật đối tượng (partial). Đổi code/party_type kiểm trùng UNIQUE.
+// ---------------------------------------------------------------------------
+const updateSchema = z
+  .object({
+    party_type: PARTY_TYPE.optional(),
+    code: z.string().trim().min(1).max(64).optional(),
+    name: z.string().trim().min(1).max(255).optional(),
+    tax_code: z.string().trim().max(64).nullable().optional(),
+    phone: z.string().trim().max(64).nullable().optional(),
+    email: z.string().trim().max(255).nullable().optional(),
+    address: z.string().trim().max(500).nullable().optional(),
+    status: z.enum(["active", "inactive"]).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, { message: "Không có trường nào để cập nhật." });
+
+partyRoutes.put("/:id", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+
+  const before = await one<PartyRow>(
+    db,
+    `SELECT ${SELECT_COLS} FROM parties WHERE id = ? AND company_id = ? AND deleted_at IS NULL`,
+    id, companyId,
+  );
+  if (!before) throw new ApiError("PARTY_NOT_FOUND", 404);
+
+  const body = await parseBody(c, updateSchema);
+
+  const nextType = body.party_type ?? before.party_type;
+  const nextCode = body.code ?? before.code;
+  if ((body.party_type !== undefined || body.code !== undefined) &&
+      (nextType !== before.party_type || nextCode !== before.code)) {
+    const dup = await one<{ id: string }>(
+      db,
+      "SELECT id FROM parties WHERE company_id = ? AND party_type = ? AND code = ? AND id <> ?",
+      companyId, nextType, nextCode, id,
+    );
+    if (dup) throw new ApiError("UNIQUE_CONFLICT", 409, "Mã đối tượng đã tồn tại (theo loại đối tượng).");
+  }
+
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const put = (col: string, val: unknown) => {
+    sets.push(`${col} = ?`);
+    params.push(val);
+  };
+  if (body.party_type !== undefined) put("party_type", body.party_type);
+  if (body.code !== undefined) put("code", body.code);
+  if (body.name !== undefined) put("name", body.name);
+  if (body.tax_code !== undefined) put("tax_code", body.tax_code);
+  if (body.phone !== undefined) put("phone", body.phone);
+  if (body.email !== undefined) put("email", body.email);
+  if (body.address !== undefined) put("address", body.address);
+  if (body.status !== undefined) put("status", body.status);
+
+  if (sets.length === 0) return ok(c, { item: before });
+
+  put("updated_at", nowIso());
+  params.push(id, companyId);
+  await run(
+    db,
+    `UPDATE parties SET ${sets.join(", ")} WHERE id = ? AND company_id = ? AND deleted_at IS NULL`,
+    ...params,
+  );
+
+  const after = await one<PartyRow>(db, `SELECT ${SELECT_COLS} FROM parties WHERE id = ?`, id);
+  await writeAudit(c.env.PLATFORM_DB, {
+    action: "party.update",
+    actor_user_id: user.id,
+    target_type: "Party",
+    target_id: id,
+    company_id: companyId,
+    before,
+    after,
+    ip: ipOf(c),
+  });
+  return ok(c, { item: after });
+});
+
+// ---------------------------------------------------------------------------
+// DELETE /:id — xóa mềm. Chặn nếu đã phát sinh chứng từ.
+// ---------------------------------------------------------------------------
+partyRoutes.delete("/:id", requirePermission(RESOURCE, "delete"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+
+  const before = await one<PartyRow>(
+    db,
+    `SELECT ${SELECT_COLS} FROM parties WHERE id = ? AND company_id = ? AND deleted_at IS NULL`,
+    id, companyId,
+  );
+  if (!before) throw new ApiError("PARTY_NOT_FOUND", 404);
+
+  if (await partyHasVoucher(db, companyId, id)) throw new ApiError("PARTY_IN_USE", 409);
+
+  const now = nowIso();
+  await run(
+    db,
+    "UPDATE parties SET deleted_at = ?, status = 'inactive', updated_at = ? WHERE id = ? AND company_id = ? AND deleted_at IS NULL",
+    now, now, id, companyId,
+  );
+  await writeAudit(c.env.PLATFORM_DB, {
+    action: "party.delete",
+    actor_user_id: user.id,
+    target_type: "Party",
+    target_id: id,
+    company_id: companyId,
+    before,
+    after: { ...before, deleted_at: now, status: "inactive" },
+    ip: ipOf(c),
+  });
+  return ok(c, { ok: true });
+});

@@ -140,6 +140,7 @@ INSERT INTO role_permissions
   -- chief_accountant: full nghiệp vụ trong công ty được gán (approve mọi cấp + post + cancel + đóng/mở kỳ + khóa sổ)
   ('rp_chief_company',   'role_chief_accountant',   'Company',          1,0,0,0,0,0),
   ('rp_chief_account',   'role_chief_accountant',   'Account',          1,1,1,1,0,0),
+  ('rp_chief_party',     'role_chief_accountant',   'Party',            1,1,1,1,0,0),
   ('rp_chief_period',    'role_chief_accountant',   'AccountingPeriod', 1,1,1,0,0,0),
   ('rp_chief_voucher',   'role_chief_accountant',   'Voucher',          1,1,1,1,1,1),
   ('rp_chief_gl',        'role_chief_accountant',   'GeneralLedger',    1,0,0,0,0,0),
@@ -148,6 +149,7 @@ INSERT INTO role_permissions
   -- general_accountant: COA read/write, voucher create/update/submit/approve(cấp general)/post/cancel; xem sổ
   ('rp_gen_company',     'role_general_accountant', 'Company',          1,0,0,0,0,0),
   ('rp_gen_account',     'role_general_accountant', 'Account',          1,1,1,1,0,0),
+  ('rp_gen_party',       'role_general_accountant', 'Party',            1,1,1,1,0,0),
   ('rp_gen_period',      'role_general_accountant', 'AccountingPeriod', 1,0,0,0,0,0),
   ('rp_gen_voucher',     'role_general_accountant', 'Voucher',          1,1,1,1,1,1),
   ('rp_gen_gl',          'role_general_accountant', 'GeneralLedger',    1,0,0,0,0,0),
@@ -155,6 +157,7 @@ INSERT INTO role_permissions
   -- accountant_viewer: chỉ đọc mọi thứ, cấm mọi ghi/duyệt/post
   ('rp_view_company',    'role_accountant_viewer',  'Company',          1,0,0,0,0,0),
   ('rp_view_account',    'role_accountant_viewer',  'Account',          1,0,0,0,0,0),
+  ('rp_view_party',      'role_accountant_viewer',  'Party',            1,0,0,0,0,0),
   ('rp_view_period',     'role_accountant_viewer',  'AccountingPeriod', 1,0,0,0,0,0),
   ('rp_view_voucher',    'role_accountant_viewer',  'Voucher',          1,0,0,0,0,0),
   ('rp_view_gl',         'role_accountant_viewer',  'GeneralLedger',    1,0,0,0,0,0),
@@ -162,6 +165,7 @@ INSERT INTO role_permissions
   -- tenant_admin: quản company + user_companies + approval_rules + cấu hình; KHÔNG post/cancel chứng từ (tách nhiệm vụ)
   ('rp_admin_company',   'role_tenant_admin',       'Company',          1,1,1,1,0,0),
   ('rp_admin_account',   'role_tenant_admin',       'Account',          1,0,0,0,0,0),
+  ('rp_admin_party',     'role_tenant_admin',       'Party',            1,1,1,1,0,0),
   ('rp_admin_period',    'role_tenant_admin',       'AccountingPeriod', 1,1,1,0,0,0),
   ('rp_admin_voucher',   'role_tenant_admin',       'Voucher',          1,0,0,0,0,0),
   ('rp_admin_gl',        'role_tenant_admin',       'GeneralLedger',    1,0,0,0,0,0),
