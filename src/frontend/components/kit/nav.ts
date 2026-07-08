@@ -29,7 +29,7 @@ export const NAV_ITEMS: NavItem[] = [
   { key: "purchase", label: "Mua hàng", to: "/mua-hang", d: "M2.5 3.5h2l2 9.5h8l2-6.5H6M8.5 16a1 1 0 100 2 1 1 0 000-2zM13.5 16a1 1 0 100 2 1 1 0 000-2z" },
   { key: "sales", label: "Bán hàng", to: "/ban-hang", d: "M3 3h6.5L17 10.5 10.5 17 3 9.5zM6.8 6.8h.1" },
   { key: "invoices", label: "Quản lý hóa đơn", to: "/hoa-don", soon: true, d: "M5 2.5h10V17l-2.5-1.4L10 17l-2.5-1.4L5 17zM8 6.8h4.5M8 10h4.5" },
-  { key: "inventory", label: "Kho", to: "/kho", soon: true, d: "M3 6.2L10 2.8l7 3.4v7.6l-7 3.4-7-3.4zM3 6.2l7 3.3 7-3.3M10 9.5v7.7" },
+  { key: "inventory", label: "Kho", to: "/kho", d: "M3 6.2L10 2.8l7 3.4v7.6l-7 3.4-7-3.4zM3 6.2l7 3.3 7-3.3M10 9.5v7.7" },
   { key: "tools", label: "Công cụ dụng cụ", to: "/cong-cu-dung-cu", d: "M13.5 3a3.8 3.8 0 00-3.6 5L3.4 14.5 5.5 16.6l6.5-6.5a3.8 3.8 0 005-3.6L14.6 8.9 11.1 5.4z" },
   { key: "assets", label: "Tài sản cố định", to: "/tai-san-co-dinh", d: "M4 17V3.5h8V17M7.3 6.5h.1M7.3 9.5h.1M12 17V9.5h4V17M2.5 17h15" },
   { key: "payroll", label: "Tiền lương", to: "/tien-luong", soon: true, d: "M7.5 8.8a2.6 2.6 0 100-5.2 2.6 2.6 0 000 5.2zM2.5 16.5a5 5 0 0110 0M12.8 4a2.6 2.6 0 010 4.5M14.3 11.7a5 5 0 013.2 4.8" },
