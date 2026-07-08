@@ -640,15 +640,95 @@ async function buildFsStatement(db: D1Database, companyId: string, code: "B01" |
   return { title, columns, rows, summary, meta };
 }
 
-// Envelope B03 (LCTT) — design-ref, chưa có FSTemplate → not_available.
-function b03NotAvailable(companyId: string, q: FsQuery): ReportBody & { not_available: true } {
+// ---------------------------------------------------------------------------
+// buildB03 — Báo cáo lưu chuyển tiền tệ (B03-DN), PHƯƠNG PHÁP TRỰC TIẾP (rút gọn).
+// Dòng tiền = tác động của TK ĐỐI ỨNG (không phải tiền) trong các chứng từ CÓ chạm
+// 111/112: SUM(credit − debit) > 0 = tiền vào, < 0 = tiền ra. Phân loại theo tiền tố
+// TK đối ứng thành HĐKD / Đầu tư / Tài chính. Chuyển nội bộ 111↔112 tự triệt tiêu
+// (không có TK đối ứng ngoài tiền). Tồn cuối [70] = tồn đầu [60] + thuần [50] → KHỚP
+// đúng số dư 111+112 (mọi biến động tiền được phân loại đúng 1 lần).
+// ---------------------------------------------------------------------------
+const B03_INVEST_PREFIXES = ["211", "212", "213", "217", "218", "221", "222", "228", "241", "121", "128"];
+const B03_FINANCE_PREFIXES = ["411", "412", "413", "414", "418", "419", "441", "341", "343", "344"];
+function classifyCashFlow(accNo: string | null): "operate" | "invest" | "finance" {
+  const n = accNo ?? "";
+  if (B03_FINANCE_PREFIXES.some((p) => n.startsWith(p))) return "finance";
+  if (B03_INVEST_PREFIXES.some((p) => n.startsWith(p))) return "invest";
+  return "operate";
+}
+
+async function buildB03(db: D1Database, companyId: string, q: FsQuery): Promise<ReportBody> {
+  const to = q.to ?? q.as_of ?? null;
+  let from = q.from ?? null;
+  if (!from && to) from = `${to.slice(0, 4)}-01-01`; // mặc định: đầu năm của `to`
+  const rangeFrom = from ?? "0000-01-01";
+  const rangeTo = to ?? "9999-12-31";
+
+  // [60] Tiền tồn đầu kỳ = số dư 111+112 trước `from`.
+  const openRow = await one<{ net: number }>(
+    db,
+    `SELECT COALESCE(SUM(g.debit - g.credit),0) AS net
+       FROM general_ledger_entries g JOIN accounts a ON a.id = g.account_id
+      WHERE g.company_id = ? AND (a.account_number LIKE '111%' OR a.account_number LIKE '112%') AND g.posting_date < ?`,
+    companyId, rangeFrom,
+  );
+  const opening = openRow?.net ?? 0;
+
+  // TK đối ứng của các chứng từ chạm tiền, gộp theo số hiệu.
+  const counter = await all<{ account_number: string | null; inflow: number }>(
+    db,
+    `SELECT a.account_number AS account_number, COALESCE(SUM(g.credit - g.debit),0) AS inflow
+       FROM general_ledger_entries g JOIN accounts a ON a.id = g.account_id
+      WHERE g.company_id = ? AND g.posting_date >= ? AND g.posting_date <= ?
+        AND a.account_number NOT LIKE '111%' AND a.account_number NOT LIKE '112%'
+        AND g.voucher_id IN (
+          SELECT DISTINCT g2.voucher_id FROM general_ledger_entries g2 JOIN accounts a2 ON a2.id = g2.account_id
+           WHERE g2.company_id = ? AND g2.posting_date >= ? AND g2.posting_date <= ?
+             AND (a2.account_number LIKE '111%' OR a2.account_number LIKE '112%'))
+      GROUP BY a.account_number`,
+    companyId, rangeFrom, rangeTo, companyId, rangeFrom, rangeTo,
+  );
+
+  const cat = { operate: { in: 0, out: 0 }, invest: { in: 0, out: 0 }, finance: { in: 0, out: 0 } };
+  for (const r of counter) {
+    const c = classifyCashFlow(r.account_number);
+    if (r.inflow >= 0) cat[c].in += r.inflow;
+    else cat[c].out += -r.inflow;
+  }
+  const netOp = cat.operate.in - cat.operate.out;
+  const netInv = cat.invest.in - cat.invest.out;
+  const netFin = cat.finance.in - cat.finance.out;
+  const netChange = netOp + netInv + netFin;
+  const closing = opening + netChange;
+
+  const R = (ma: string, label: string, amount: number, indent = 0, bold = false): ReportRow => ({ ma_so: ma, label, amount, _indent: indent, _bold: bold });
+  const rows: ReportRow[] = [
+    R("", "I. Lưu chuyển tiền từ hoạt động kinh doanh", 0, 0, true),
+    R("01", "Tiền thu từ bán hàng, cung cấp dịch vụ và doanh thu khác", cat.operate.in, 1),
+    R("02", "Tiền chi cho người bán, người lao động, thuế và chi phí khác", -cat.operate.out, 1),
+    R("20", "Lưu chuyển tiền thuần từ hoạt động kinh doanh", netOp, 0, true),
+    R("", "II. Lưu chuyển tiền từ hoạt động đầu tư", 0, 0, true),
+    R("21", "Tiền thu thanh lý, nhượng bán TSCĐ và thu hồi đầu tư", cat.invest.in, 1),
+    R("27", "Tiền chi mua sắm, xây dựng TSCĐ và đầu tư", -cat.invest.out, 1),
+    R("30", "Lưu chuyển tiền thuần từ hoạt động đầu tư", netInv, 0, true),
+    R("", "III. Lưu chuyển tiền từ hoạt động tài chính", 0, 0, true),
+    R("31", "Tiền thu từ góp vốn và đi vay", cat.finance.in, 1),
+    R("34", "Tiền chi trả nợ gốc vay, cổ tức và hoàn vốn", -cat.finance.out, 1),
+    R("40", "Lưu chuyển tiền thuần từ hoạt động tài chính", netFin, 0, true),
+    R("50", "Lưu chuyển tiền thuần trong kỳ", netChange, 0, true),
+    R("60", "Tiền và tương đương tiền đầu kỳ", opening, 0),
+    R("70", "Tiền và tương đương tiền cuối kỳ", closing, 0, true),
+  ];
+  const columns: ReportColumn[] = [
+    { key: "label", label: "Chỉ tiêu", type: "text", align: "left" },
+    { key: "ma_so", label: "Mã số", type: "text", align: "left" },
+    { key: "amount", label: "Kỳ này", type: "currency", align: "right" },
+  ];
   return {
     title: "Báo cáo lưu chuyển tiền tệ (B03-DN)",
-    not_available: true,
-    columns: [],
-    rows: [],
-    summary: {},
-    meta: { as_of: q.as_of ?? q.to ?? null, from: q.from ?? null, to: q.to ?? null },
+    columns, rows,
+    summary: { net_operating: netOp, net_investing: netInv, net_financing: netFin, net_change: netChange, opening, closing, method: "direct" },
+    meta: { from: from ?? null, to: to ?? null },
   };
 }
 
@@ -660,19 +740,6 @@ async function runReport(c: AppContext) {
   const companyId = c.get("companyId");
   const q = parseQuery(c, reportQuerySchema);
   const code = (c.req.param("code") ?? "").toUpperCase();
-
-  if (code === "B03") {
-    const body = b03NotAvailable(companyId, q);
-    return ok(c, {
-      code: "B03",
-      title: body.title,
-      not_available: true,
-      columns: body.columns,
-      rows: body.rows,
-      summary: body.summary,
-      meta: { company_id: companyId, ...(body.meta ?? {}), generated_at: nowIso() },
-    });
-  }
 
   let body: ReportBody;
   switch (code) {
@@ -687,6 +754,9 @@ async function runReport(c: AppContext) {
       break;
     case "B02":
       body = await buildFsStatement(db, companyId, "B02", q);
+      break;
+    case "B03":
+      body = await buildB03(db, companyId, q);
       break;
     default:
       throw new ApiError("REPORT_CODE_INVALID", 400);
@@ -731,20 +801,9 @@ financialStatementsRoutes.get("/", requirePermission(RESOURCE, "view"), async (c
   const companyId = c.get("companyId");
   const q = parseQuery(c, fsAliasQuerySchema);
 
-  if (q.type === "B03") {
-    const body = b03NotAvailable(companyId, q);
-    return ok(c, {
-      code: "B03",
-      title: body.title,
-      not_available: true,
-      columns: body.columns,
-      rows: body.rows,
-      summary: body.summary,
-      meta: { company_id: companyId, ...(body.meta ?? {}), generated_at: nowIso() },
-    });
-  }
-
-  const body = await buildFsStatement(db, companyId, q.type, q);
+  const body = q.type === "B03"
+    ? await buildB03(db, companyId, q)
+    : await buildFsStatement(db, companyId, q.type, q);
   return ok(c, {
     code: q.type,
     title: body.title,
