@@ -20,6 +20,7 @@ import { openingRoutes } from "./routes/opening";
 import { invoiceRoutes } from "./routes/invoices";
 import { taxRoutes } from "./routes/tax";
 import { debtRoutes } from "./routes/debt";
+import { bookRoutes } from "./routes/books";
 
 const app = new Hono<AppEnv>();
 
@@ -58,6 +59,7 @@ app.route("/api/opening", openingRoutes);
 app.route("/api/invoices", invoiceRoutes);
 app.route("/api/tax", taxRoutes);
 app.route("/api/debt", debtRoutes);
+app.route("/api/books", bookRoutes);
 app.route("/api/reports", reportRoutes);
 app.route("/api/financial-statements", financialStatementsRoutes);
 app.route("/api/dashboard", dashboardRoutes);

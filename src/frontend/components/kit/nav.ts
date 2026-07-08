@@ -37,6 +37,7 @@ export const NAV_ITEMS: NavItem[] = [
   { key: "costing", label: "Giá thành", to: "/gia-thanh", soon: true, d: "M10 2.5L17.5 6 10 9.5 2.5 6zM2.5 10L10 13.5 17.5 10M2.5 14L10 17.5 17.5 14" },
   { key: "general", label: "Tổng hợp", to: "/so-cai", d: "M10 4.8C8.6 3.6 6.4 3.3 4 3.3v12.4c2.4 0 4.6.3 6 1.5 1.4-1.2 3.6-1.5 6-1.5V3.3c-2.4 0-4.6.3-6 1.5zM10 4.8v12.4" },
   { key: "debt", label: "Công nợ", to: "/cong-no", d: "M12.5 15.5a3.5 3.5 0 10-7 0M9 8.5a2.5 2.5 0 100-5 2.5 2.5 0 000 5zM15 14.6a3 3 0 00-2.4-3M13.4 8a2.2 2.2 0 000-4.3" },
+  { key: "books", label: "Sổ sách", to: "/so-sach", d: "M4 4.5A1.5 1.5 0 015.5 3H16v12.5H5.5A1.5 1.5 0 004 17zM4 4.5V17M8 6.5h5M8 9.5h5" },
   { key: "budget", label: "Ngân sách", to: "/ngan-sach", soon: true, d: "M10 2.5a7.5 7.5 0 107.5 7.5H10zM12.5 2.9A7.5 7.5 0 0117.1 7.5H12.5z" },
   { key: "reports", label: "Báo cáo", to: "/bao-cao", mt: 8, d: "M4.5 16.5v-6M9.5 16.5v-12M14.5 16.5v-8.5M2.5 18.2h15" },
   { key: "analysis", label: "Phân tích tài chính", to: "/phan-tich-tai-chinh", soon: true, d: "M3 15l4.5-4.5 3 3L17 7M13.2 7H17v3.8" },
