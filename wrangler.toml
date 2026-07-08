@@ -11,12 +11,12 @@ not_found_handling = "single-page-application"
 [[d1_databases]]
 binding = "PLATFORM_DB"
 database_name = "ketoan-platform"
-database_id = "REPLACE_ME_platform_id"
+database_id = "59c3311d-8e6c-4160-8b57-3eac843a0e36"
 
 [[d1_databases]]
 binding = "CUSTOMER_DB"
 database_name = "ketoan-customer"
-database_id = "REPLACE_ME_customer_id"
+database_id = "b64797fe-e0d3-4b74-b8f2-8463fd83fdf5"
 
 [[r2_buckets]]
 binding = "FILES"
