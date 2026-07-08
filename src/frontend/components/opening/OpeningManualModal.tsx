@@ -1,22 +1,21 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { BookCheck, Loader2, Save, Scale } from "lucide-react";
 import { api } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { formatMoney, todayIso, voucherErrorMessage } from "@/shared/format";
-import { cn } from "@/lib/utils";
 import {
   JournalGrid, sumJournal, emptyLine, type JournalLine, type AccountOption,
 } from "@/components/kit/JournalGrid";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
-} from "@/components/ui/dialog";
+
+/* ============================================================================
+ * OpeningManualModal — RESTYLE 1:1 từ opening/OpeningManualModal.vue (design Toka,
+ * inline-style + biến --tk-*, base 13.5px). Modal Nhập tay số dư đầu kỳ: Ngày mở sổ
+ * + Diễn giải + <JournalGrid> (kit, DÙNG NGUYÊN) + tổng Nợ/Có/cân đối realtime.
+ * Footer: Đóng | Cất (nháp) POST /opening post:false | Cất & Ghi sổ POST /opening post:true.
+ * GIỮ wiring REST KeToan (GET /accounts; POST /opening) + logic cân Nợ=Có để ghi sổ.
+ * ========================================================================== */
 
 type AccountsResponse = { items: AccountOption[] };
 
@@ -27,11 +26,9 @@ export type OpeningManualModalProps = {
   onSaved: () => void;
 };
 
-/**
- * Modal Nhập tay số dư đầu kỳ (doc 44 §H.1) — Ngày mở sổ + Diễn giải + `<JournalGrid>`
- * (tái dùng nguyên trạng: TK | Nợ | Có | Diễn giải | xóa). Tổng Nợ/Có/lệch realtime.
- * Footer: Đóng | Cất (nháp) POST /opening post:false | Cất & Ghi sổ POST /opening post:true.
- */
+const fieldLabel: React.CSSProperties = { fontSize: "11.5px", color: "var(--tk-muted)", display: "block", marginBottom: 4 };
+const fieldInput: React.CSSProperties = { width: "100%", height: 32, padding: "0 8px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontFamily: "inherit", outline: "none" };
+
 export function OpeningManualModal({ open, onOpenChange, onSaved }: OpeningManualModalProps) {
   const currentId = useCompanyStore((s) => s.currentId);
   const isMobile = useIsMobile();
@@ -57,6 +54,12 @@ export function OpeningManualModal({ open, onOpenChange, onSaved }: OpeningManua
     setRemarks("");
     setObDate(todayIso());
   }
+
+  // Reset mỗi lần mở modal (parity onOpen của bản Vue).
+  useEffect(() => {
+    if (open) reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   async function submit(post: boolean) {
     const payloadLines = lines
@@ -92,78 +95,67 @@ export function OpeningManualModal({ open, onOpenChange, onSaved }: OpeningManua
     }
   }
 
+  function close() {
+    if (!busy) onOpenChange(false);
+  }
+
+  if (!open) return null;
+
+  const emptyGrid = sums.totalDebit === 0 && sums.totalCredit === 0;
+  const postDisabled = !!busy || !sums.balanced;
+
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o); }}>
-      <DialogContent className="max-h-[92vh] max-w-[960px] gap-4 overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Nhập tay số dư đầu kỳ</DialogTitle>
-          <DialogDescription>
-            Mỗi dòng chọn 1 tài khoản chi tiết, nhập số dư ở cột Nợ HOẶC Có. Ghi sổ yêu cầu tổng Nợ = tổng Có.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-[200px_1fr]">
-          <div className="space-y-1.5">
-            <Label htmlFor="ob-manual-date">Ngày mở sổ</Label>
-            <Input
-              id="ob-manual-date"
-              type="date"
-              value={obDate}
-              onChange={(e) => setObDate(e.target.value)}
-            />
+    <div onClick={close} style={{ position: "fixed", inset: 0, zIndex: 130, background: "rgba(16,24,40,.5)", display: "grid", placeItems: "center", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: 960, maxWidth: "calc(100vw - 40px)", maxHeight: "calc(100vh - 60px)", background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 13, boxShadow: "var(--tk-shadow-lg)", display: "flex", flexDirection: "column" }}>
+        {/* Header */}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 18px", borderBottom: "1px solid var(--tk-border)" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>Nhập tay số dư đầu kỳ</div>
+            <div style={{ fontSize: "11.5px", color: "var(--tk-faint)", marginTop: 1 }}>Bút toán mở sổ (is_opening) đa dòng Nợ/Có — dòng công nợ 131/331 phải gắn đối tượng. Ghi sổ yêu cầu tổng Nợ = tổng Có.</div>
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="ob-manual-remarks">Diễn giải</Label>
-            <Textarea
-              id="ob-manual-remarks"
-              value={remarks}
-              onChange={(e) => setRemarks(e.target.value)}
-              placeholder="Vd Số dư đầu kỳ chuyển sổ năm trước"
-              className="min-h-9"
-              rows={1}
-            />
+          <button onClick={close} title="Đóng" style={{ width: 28, height: 28, border: "none", borderRadius: 7, background: "transparent", color: "var(--tk-faint)", cursor: "pointer", fontSize: 15, fontFamily: "inherit" }}>✕</button>
+        </div>
+
+        {/* Body */}
+        <div style={{ flex: 1, overflow: "auto", padding: "16px 18px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "180px 1fr", gap: 12, marginBottom: 14 }}>
+            <label style={{ display: "block" }}>
+              <span style={fieldLabel}>Ngày mở sổ</span>
+              <input type="date" value={obDate} disabled={!!busy} onChange={(e) => setObDate(e.target.value)} style={fieldInput} />
+            </label>
+            <label style={{ display: "block" }}>
+              <span style={fieldLabel}>Diễn giải</span>
+              <input type="text" value={remarks} disabled={!!busy} onChange={(e) => setRemarks(e.target.value)} placeholder="Vd Số dư đầu kỳ chuyển sổ năm trước" style={fieldInput} />
+            </label>
+          </div>
+
+          <JournalGrid
+            lines={lines}
+            onChange={setLines}
+            accounts={accounts}
+            accountsLoading={accountsQuery.isLoading}
+            mobile={isMobile}
+            disabled={!!busy}
+          />
+
+          {/* Tổng Nợ / Có / cân đối realtime */}
+          <div style={{ display: "flex", gap: 26, justifyContent: "flex-end", marginTop: 14, fontSize: "12.5px", flexWrap: "wrap", fontVariantNumeric: "tabular-nums" }}>
+            <span style={{ color: "var(--tk-muted)" }}>Tổng Nợ <b style={{ color: "var(--tk-text)" }}>{formatMoney(sums.totalDebit)}</b></span>
+            <span style={{ color: "var(--tk-muted)" }}>Tổng Có <b style={{ color: "var(--tk-text)" }}>{formatMoney(sums.totalCredit)}</b></span>
+            <span style={{ color: sums.balanced ? "var(--tk-success)" : emptyGrid ? "var(--tk-faint)" : "var(--tk-danger)" }}>
+              {sums.balanced ? "Cân đối ✓" : emptyGrid ? "Chưa nhập" : <>Lệch <b>{formatMoney(Math.abs(sums.diff))}</b></>}
+            </span>
           </div>
         </div>
 
-        <JournalGrid
-          lines={lines}
-          onChange={setLines}
-          accounts={accounts}
-          accountsLoading={accountsQuery.isLoading}
-          mobile={isMobile}
-          disabled={!!busy}
-        />
-
-        {/* Tổng Nợ / Có / lệch realtime */}
-        <div className="flex flex-wrap items-center justify-end gap-x-5 gap-y-1 text-sm">
-          <span className="text-muted-foreground">
-            Nợ: <b className="tabular-nums text-foreground">{formatMoney(sums.totalDebit)}</b>
-          </span>
-          <span className="text-muted-foreground">
-            Có: <b className="tabular-nums text-foreground">{formatMoney(sums.totalCredit)}</b>
-          </span>
-          <span className={cn("inline-flex items-center gap-1 font-medium", sums.balanced ? "text-success" : "text-danger")}>
-            <Scale className="size-4" />
-            {sums.balanced
-              ? "Cân ✓"
-              : sums.totalDebit === 0 && sums.totalCredit === 0
-                ? "Chưa nhập"
-                : `Lệch ${formatMoney(Math.abs(sums.diff))}`}
-          </span>
+        {/* Footer */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 18px", borderTop: "1px solid var(--tk-border)" }}>
+          <div style={{ fontSize: "11.5px", color: "var(--tk-faint)", flex: 1 }}>Cất & Ghi sổ chỉ bật khi Tổng Nợ = Tổng Có</div>
+          <button onClick={close} disabled={!!busy} style={{ height: 34, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: busy ? "not-allowed" : "pointer", opacity: busy ? 0.55 : 1, fontFamily: "inherit" }}>Đóng</button>
+          <button onClick={() => void submit(false)} disabled={!!busy} style={{ height: 34, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: busy ? "not-allowed" : "pointer", opacity: busy ? 0.55 : 1, fontFamily: "inherit" }}>{busy === "draft" ? "Đang cất…" : "Cất (nháp)"}</button>
+          <button onClick={() => void submit(true)} disabled={postDisabled} style={{ height: 34, padding: "0 16px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: postDisabled ? "not-allowed" : "pointer", opacity: postDisabled ? 0.55 : 1, fontFamily: "inherit" }}>{busy === "post" ? "Đang ghi sổ…" : "Cất & Ghi sổ"}</button>
         </div>
-
-        <DialogFooter className="gap-2 sm:gap-2">
-          <Button variant="outline" disabled={!!busy} onClick={() => onOpenChange(false)}>
-            Đóng
-          </Button>
-          <Button variant="secondary" disabled={!!busy} onClick={() => void submit(false)}>
-            {busy === "draft" ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Cất (nháp)
-          </Button>
-          <Button disabled={!!busy || !sums.balanced} onClick={() => void submit(true)}>
-            {busy === "post" ? <Loader2 className="size-4 animate-spin" /> : <BookCheck className="size-4" />} Cất &amp; Ghi sổ
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </div>
   );
 }

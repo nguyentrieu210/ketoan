@@ -1,29 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import {
-  Check, Loader2, Upload, Download, FileSpreadsheet, AlertTriangle, CheckCircle2, BookCheck,
-} from "lucide-react";
 import { api, ApiError } from "@/lib/apiClient";
 import { formatMoney, parseMoney, todayIso, deburr, voucherErrorMessage } from "@/shared/format";
-import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
-import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
-} from "@/components/ui/dialog";
-import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-} from "@/components/ui/select";
-import {
-  Table, TableHeader, TableBody, TableRow, TableHead, TableCell,
-} from "@/components/ui/table";
 
-/* ===========================================================================
- * CSV parser tối giản (không dùng thư viện ngoài) — hỗ trợ ô có dấu ngoặc kép,
- * dấu phân cách , / ; / TAB, xuống dòng trong ô. Trả mảng dòng × mảng ô.
- * ========================================================================= */
+/* ============================================================================
+ * OpeningExcelWizard — RESTYLE 1:1 từ opening/OpeningExcelModal.vue (design Toka,
+ * inline-style + biến --tk-*, base 13.5px). Wizard 4 bước: Tệp → Ghép cột →
+ * Kiểm tra → Ghi sổ. GIỮ NGUYÊN logic KeToan: parse CSV client, đoán ghép cột,
+ * bước Kiểm tra qua POST /opening/import post:false (dry-run, nhận 422
+ * IMPORT_VALIDATION_FAILED details.errors), bước Ghi sổ post:true.
+ * ========================================================================== */
+
+/* --- CSV parser tối giản (không thư viện ngoài): ô có ", phân cách , / ; / TAB. --- */
 function detectDelimiter(firstLine: string): string {
   const counts: Record<string, number> = {
     ",": (firstLine.match(/,/g) ?? []).length,
@@ -57,13 +45,9 @@ function parseCsv(text: string, delimiter: string): string[][] {
     }
   }
   if (field.length > 0 || row.length > 0) { row.push(field); rows.push(row); }
-  // Bỏ dòng trống hoàn toàn.
   return rows.filter((r) => r.some((c) => c.trim() !== ""));
 }
 
-/* ===========================================================================
- * Cấu hình bước + trường đích cần ghép cột.
- * ========================================================================= */
 type Step = 1 | 2 | 3 | 4;
 type TargetField = "account_number" | "debit" | "credit" | "party_code";
 
@@ -81,7 +65,6 @@ const TARGET_FIELDS: Array<{ key: TargetField; label: string; required: boolean 
   { key: "party_code", label: "Mã đối tượng (131/331)", required: false },
 ];
 
-const NONE = "__none__";
 const SAMPLE_CSV =
   "account_number,debit,credit,party_code\n" +
   "1111,50000000,0,\n" +
@@ -120,11 +103,23 @@ export type OpeningExcelWizardProps = {
   onImported: () => void;
 };
 
-/**
- * Modal Excel — wizard 4 bước (Tệp → Ghép cột → Kiểm tra → Ghi sổ) (doc 44 §H.1).
- * Bước 3 validate qua POST /opening/import post:false (nhận lỗi 422 details.errors);
- * bước 4 ghi sổ qua POST /opening/import post:true. Không dùng thư viện CSV ngoài.
- */
+/* --- Style helpers (inline --tk-*) --- */
+const th: React.CSSProperties = { textAlign: "left", padding: "6px 8px", fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", borderBottom: "1px solid var(--tk-border)", whiteSpace: "nowrap" };
+const thR: React.CSSProperties = { ...th, textAlign: "right" };
+const td: React.CSSProperties = { padding: "5px 8px", borderBottom: "1px solid var(--tk-border)", fontSize: "12.5px" };
+const tdR: React.CSSProperties = { ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" };
+const selectStyle: React.CSSProperties = { width: "100%", height: 30, padding: "0 6px", border: "1px solid var(--tk-border)", borderRadius: 6, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: 12, fontFamily: "inherit", outline: "none" };
+const dateInput: React.CSSProperties = { height: 32, padding: "0 8px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontFamily: "inherit", outline: "none" };
+const fieldLabel: React.CSSProperties = { fontSize: "11.5px", color: "var(--tk-muted)", display: "block", marginBottom: 4 };
+const statBox: React.CSSProperties = { minWidth: 108, padding: "8px 12px", border: "1px solid var(--tk-border)", borderRadius: 9, background: "var(--tk-surface2)" };
+
+function primBtn(disabled?: boolean): React.CSSProperties {
+  return { height: 34, padding: "0 16px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontFamily: "inherit" };
+}
+function bdBtn(disabled?: boolean): React.CSSProperties {
+  return { height: 34, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontFamily: "inherit" };
+}
+
 export function OpeningExcelWizard({ open, onOpenChange, onImported }: OpeningExcelWizardProps) {
   const [step, setStep] = useState<Step>(1);
   const [obDate, setObDate] = useState<string>(todayIso());
@@ -167,7 +162,6 @@ export function OpeningExcelWizard({ open, onOpenChange, onImported }: OpeningEx
         toast.error("Tệp không có dòng dữ liệu (cần dòng tiêu đề + ít nhất 1 dòng).");
         return;
       }
-      // Tiêu đề rỗng → đặt tên tạm "Cột N" (tránh SelectItem value="" mà Radix cấm).
       const hdr = grid[0].map((h, i) => h.trim() || `Cột ${i + 1}`);
       setHeaders(hdr);
       setRows(grid.slice(1));
@@ -194,7 +188,7 @@ export function OpeningExcelWizard({ open, onOpenChange, onImported }: OpeningEx
   }
 
   function setMap(field: TargetField, value: string) {
-    setMapping((m) => ({ ...m, [field]: value === NONE ? "" : value }));
+    setMapping((m) => ({ ...m, [field]: value }));
     setValidation(null); // đổi ghép cột → phải kiểm tra lại.
   }
 
@@ -281,246 +275,203 @@ export function OpeningExcelWizard({ open, onOpenChange, onImported }: OpeningEx
         : step === 3 ? !!validation?.checked && validation.errors.length === 0
           : false;
 
+  function close() {
+    if (!busy) onOpenChange(false);
+  }
+
+  if (!open) return null;
+
+  const previewErrors = validation?.errors ?? [];
+
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o); }}>
-      <DialogContent className="max-h-[92vh] max-w-[860px] gap-4 overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Nhập số dư đầu kỳ từ Excel/CSV</DialogTitle>
-          <DialogDescription>Ghép cột tệp của bạn với các trường số dư đầu kỳ rồi kiểm tra trước khi ghi sổ.</DialogDescription>
-        </DialogHeader>
+    <div onClick={close} style={{ position: "fixed", inset: 0, zIndex: 130, background: "rgba(16,24,40,.5)", display: "grid", placeItems: "center", padding: 20 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: 860, maxWidth: "calc(100vw - 40px)", maxHeight: "calc(100vh - 60px)", background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 13, boxShadow: "var(--tk-shadow-lg)", display: "flex", flexDirection: "column" }}>
+        {/* Header */}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 18px", borderBottom: "1px solid var(--tk-border)" }}>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>Nhập số dư đầu kỳ từ Excel/CSV</div>
+            <div style={{ fontSize: "11.5px", color: "var(--tk-faint)", marginTop: 1 }}>TK công nợ (131/331) khai theo TỪNG đối tượng · ghép cột tệp rồi kiểm tra trước khi ghi sổ (1 bút toán mở sổ).</div>
+          </div>
+          <button onClick={close} title="Đóng" style={{ width: 28, height: 28, border: "none", borderRadius: 7, background: "transparent", color: "var(--tk-faint)", cursor: "pointer", fontSize: 15, fontFamily: "inherit" }}>✕</button>
+        </div>
 
-        {/* Stepper */}
-        <ol className="flex flex-wrap items-center gap-y-2 text-xs">
+        {/* Thanh bước */}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "10px 18px", borderBottom: "1px solid var(--tk-border)" }}>
           {STEPS.map((s, i) => (
-            <li key={s.n} className="flex items-center">
-              <span
-                className={cn(
-                  "grid size-6 place-items-center rounded-full border text-[11px] font-semibold",
-                  step > s.n ? "border-success bg-success text-white"
-                    : step === s.n ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border text-muted-foreground",
-                )}
-              >
-                {step > s.n ? <Check className="size-3.5" /> : s.n}
-              </span>
-              <span className={cn("ml-2", step === s.n ? "font-medium text-foreground" : "text-muted-foreground")}>{s.label}</span>
-              {i < STEPS.length - 1 && <span className="mx-3 h-px w-6 bg-border sm:w-10" />}
-            </li>
+            <div key={s.n} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span style={{ width: 20, height: 20, borderRadius: 99, display: "grid", placeItems: "center", fontSize: 11, fontWeight: 600, background: step >= s.n ? "var(--tk-primary)" : "var(--tk-surface2)", color: step >= s.n ? "#fff" : "var(--tk-muted)" }}>{s.n}</span>
+              <span style={{ fontSize: 12, fontWeight: step === s.n ? 600 : 400, color: step === s.n ? "var(--tk-text)" : "var(--tk-faint)" }}>{s.label}</span>
+              {i < STEPS.length - 1 && <span style={{ width: 18, height: 1, background: "var(--tk-border)", margin: "0 2px" }} />}
+            </div>
           ))}
-        </ol>
+        </div>
 
-        {/* ------------------------------------------------------------- Bước 1 */}
-        {step === 1 && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[200px_1fr]">
-              <div className="space-y-1.5">
-                <Label htmlFor="ob-xls-date">Ngày mở sổ</Label>
-                <Input id="ob-xls-date" type="date" value={obDate} onChange={(e) => setObDate(e.target.value)} />
+        {/* Body */}
+        <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "16px 18px", fontSize: "13.5px", color: "var(--tk-text)" }}>
+          {/* Bước 1 — chọn tệp + tải mẫu */}
+          {step === 1 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <label style={{ display: "block", maxWidth: 220 }}>
+                <span style={fieldLabel}>Ngày mở sổ</span>
+                <input type="date" value={obDate} onChange={(e) => setObDate(e.target.value)} style={{ ...dateInput, width: "100%" }} />
+              </label>
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, border: "1.5px dashed var(--tk-border2)", borderRadius: 12, padding: "30px 24px", textAlign: "center", background: "var(--tk-surface2)" }}>
+                <svg viewBox="0 0 20 20" width={30} height={30} fill="none" stroke="var(--tk-faint)" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round"><path d="M5 2.5h7L16 6.5V17.5H5zM12 2.5V6.5h4M7.5 10.5h5M7.5 13.5h5" /></svg>
+                <div style={{ fontSize: "12.5px", color: "var(--tk-muted)", maxWidth: 460 }}>Chọn tệp CSV có tiêu đề cột. Cần các cột: <b>số hiệu TK</b>, <b>dư Nợ</b>, <b>dư Có</b> (mã đối tượng tùy chọn).</div>
+                <input ref={fileRef} type="file" accept=".csv,text/csv" style={{ display: "none" }} onChange={(e) => void onPickFile(e)} />
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
+                  <button onClick={() => fileRef.current?.click()} style={primBtn()}>Chọn tệp CSV</button>
+                  <button onClick={downloadSample} style={bdBtn()}>⬇ Tải file mẫu</button>
+                </div>
+                {fileName && <div style={{ fontSize: "12.5px", color: "var(--tk-muted)" }}>Đã đọc <b>{fileName}</b> — {rows.length} dòng, {headers.length} cột.</div>}
               </div>
             </div>
+          )}
 
-            <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-border bg-muted/30 px-6 py-8 text-center">
-              <FileSpreadsheet className="size-8 text-muted-foreground" />
-              <div className="text-sm text-muted-foreground">
-                Chọn tệp CSV có tiêu đề cột. Cần các cột: <b>số hiệu TK</b>, <b>dư Nợ</b>, <b>dư Có</b> (mã đối tượng tùy chọn).
+          {/* Bước 2 — ghép cột */}
+          {step === 2 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ fontSize: "12.5px", color: "var(--tk-muted)" }}>Ghép mỗi trường bên dưới với cột tương ứng trong tệp ({headers.length} cột được phát hiện, đã gợi ý sẵn).</div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0,1fr))", gap: 12 }}>
+                {TARGET_FIELDS.map((f) => (
+                  <label key={f.key} style={{ display: "block" }}>
+                    <span style={fieldLabel}>{f.label} {f.required && <span style={{ color: "var(--tk-danger)" }}>*</span>}</span>
+                    <select value={mapping[f.key]} onChange={(e) => setMap(f.key, e.target.value)} style={selectStyle}>
+                      <option value="">{f.required ? "— Chọn cột —" : "— Không dùng —"}</option>
+                      {headers.map((h, i) => <option key={`${h}_${i}`} value={h}>{h}</option>)}
+                    </select>
+                  </label>
+                ))}
               </div>
-              <input ref={fileRef} type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => void onPickFile(e)} />
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <Button variant="outline" onClick={() => fileRef.current?.click()}>
-                  <Upload className="size-4" /> Chọn tệp CSV
-                </Button>
-                <Button variant="ghost" onClick={downloadSample}>
-                  <Download className="size-4" /> Tải file mẫu
-                </Button>
+              {!mappedOk && <div style={{ fontSize: "11.5px", color: "var(--tk-danger)" }}>Cần ghép đủ 3 trường bắt buộc: số hiệu TK, dư Nợ, dư Có.</div>}
+            </div>
+          )}
+
+          {/* Bước 3 — xem trước + kiểm tra */}
+          {step === 3 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <div style={{ fontSize: "12.5px", color: "var(--tk-muted)" }}>Xem trước {Math.min(importRows.length, 8)}/{importRows.length} dòng. Nhấn <b>Kiểm tra</b> để backend soát TK &amp; đối tượng.</div>
+                <button disabled={validating || !!validation?.checked} onClick={() => void runCheck()} style={bdBtn(validating || !!validation?.checked)}>{validating ? "Đang kiểm tra…" : "Kiểm tra dữ liệu"}</button>
               </div>
-              {fileName && (
-                <p className="text-sm">
-                  Đã đọc <b>{fileName}</b> — {rows.length} dòng, {headers.length} cột.
-                </p>
+
+              <div style={{ overflowX: "auto", border: "1px solid var(--tk-border)", borderRadius: 10 }}>
+                <table style={{ width: "100%", minWidth: 520, borderCollapse: "separate", borderSpacing: 0 }}>
+                  <thead><tr>
+                    <th style={{ ...th, width: 44 }}>#</th>
+                    <th style={th}>Số hiệu TK</th>
+                    <th style={thR}>Dư Nợ</th>
+                    <th style={thR}>Dư Có</th>
+                    <th style={th}>Đối tượng</th>
+                  </tr></thead>
+                  <tbody>
+                    {importRows.slice(0, 8).map((r, i) => (
+                      <tr key={i}>
+                        <td style={{ ...td, color: "var(--tk-faint)", fontVariantNumeric: "tabular-nums" }}>{i + 1}</td>
+                        <td style={{ ...td, fontWeight: 500, fontVariantNumeric: "tabular-nums" }}>{r.account_number || "—"}</td>
+                        <td style={tdR}>{formatMoney(r.debit)}</td>
+                        <td style={tdR}>{formatMoney(r.credit)}</td>
+                        <td style={{ ...td, color: "var(--tk-muted)" }}>{r.party_code ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {validation?.checked && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+                    <div style={statBox}><div style={{ fontSize: 11, color: "var(--tk-faint)" }}>Tổng dòng</div><div style={{ fontSize: 14, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{validation.rowCount}</div></div>
+                    <div style={statBox}><div style={{ fontSize: 11, color: "var(--tk-faint)" }}>Lỗi</div><div style={{ fontSize: 14, fontWeight: 600, fontVariantNumeric: "tabular-nums", color: validation.errors.length ? "var(--tk-danger)" : "var(--tk-muted)" }}>{validation.errors.length}</div></div>
+                    <div style={statBox}><div style={{ fontSize: 11, color: "var(--tk-faint)" }}>Tổng Nợ</div><div style={{ fontSize: 14, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{formatMoney(validation.totalDebit)}</div></div>
+                    <div style={statBox}><div style={{ fontSize: 11, color: "var(--tk-faint)" }}>Tổng Có</div><div style={{ fontSize: 14, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{formatMoney(validation.totalCredit)}</div></div>
+                    <div style={{ ...statBox, display: "flex", alignItems: "center" }}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 22, padding: "0 9px", borderRadius: 99, background: validation.balanced ? "var(--tk-success-soft)" : "var(--tk-danger-soft)", color: validation.balanced ? "var(--tk-success)" : "var(--tk-danger)", fontSize: "11.5px", fontWeight: 600 }}>
+                        <span style={{ width: 6, height: 6, borderRadius: 99, background: "currentColor" }} />{validation.balanced ? "Cân Nợ = Có" : "Chưa cân"}
+                      </span>
+                    </div>
+                  </div>
+
+                  {previewErrors.length === 0 ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, border: "1px solid var(--tk-success-soft)", background: "var(--tk-success-soft)", color: "var(--tk-success)", borderRadius: 8, padding: "9px 12px", fontSize: "12.5px" }}>
+                      Không có lỗi — {validation.rowCount} dòng hợp lệ. Chọn ngày mở sổ rồi sang bước Ghi sổ.
+                    </div>
+                  ) : (
+                    <div style={{ overflowX: "auto", border: "1px solid var(--tk-danger-soft)", borderRadius: 10 }}>
+                      <table style={{ width: "100%", minWidth: 420, borderCollapse: "separate", borderSpacing: 0 }}>
+                        <thead><tr>
+                          <th style={{ ...th, width: 64 }}>Dòng</th>
+                          <th style={{ ...th, width: 150 }}>Mã lỗi</th>
+                          <th style={th}>Mô tả</th>
+                        </tr></thead>
+                        <tbody>
+                          {previewErrors.map((er, i) => (
+                            <tr key={i}>
+                              <td style={{ ...td, color: "var(--tk-danger)", fontVariantNumeric: "tabular-nums" }}>{er.row}</td>
+                              <td style={{ ...td, fontFamily: "ui-monospace, monospace", fontSize: 11.5 }}>{er.code}</td>
+                              <td style={{ ...td, color: "var(--tk-danger)" }}>{er.message}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-          </div>
-        )}
+          )}
 
-        {/* ------------------------------------------------------------- Bước 2 */}
-        {step === 2 && (
-          <div className="space-y-3">
-            <p className="text-sm text-muted-foreground">
-              Ghép mỗi trường bên dưới với cột tương ứng trong tệp ({headers.length} cột được phát hiện).
-            </p>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {TARGET_FIELDS.map((f) => (
-                <div key={f.key} className="space-y-1.5">
-                  <Label>
-                    {f.label} {f.required && <span className="text-danger">*</span>}
-                  </Label>
-                  <Select
-                    value={mapping[f.key] || (f.required ? "" : NONE)}
-                    onValueChange={(v) => setMap(f.key, v)}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="— Chọn cột —" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {!f.required && <SelectItem value={NONE}>— Không dùng —</SelectItem>}
-                      {headers.map((h, i) => (
-                        <SelectItem key={`${h}_${i}`} value={h}>{h}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              ))}
-            </div>
-            {!mappedOk && (
-              <p className="text-xs text-danger">Cần ghép đủ 3 trường bắt buộc: số hiệu TK, dư Nợ, dư Có.</p>
-            )}
-          </div>
-        )}
-
-        {/* ------------------------------------------------------------- Bước 3 */}
-        {step === 3 && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm text-muted-foreground">
-                Xem trước {Math.min(importRows.length, 8)}/{importRows.length} dòng. Nhấn <b>Kiểm tra</b> để backend soát TK &amp; đối tượng.
-              </p>
-              {/* Đã kiểm tra rồi thì khóa nút (đổi ghép cột/tệp sẽ reset validation → mở lại). */}
-              <Button variant="outline" size="sm" disabled={validating || !!validation?.checked} onClick={() => void runCheck()}>
-                {validating ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />} Kiểm tra
-              </Button>
-            </div>
-
-            <div className="overflow-x-auto rounded-lg border border-border">
-              <Table className="min-w-[520px]">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead className="w-12">#</TableHead>
-                    <TableHead>Số hiệu TK</TableHead>
-                    <TableHead className="text-right">Dư Nợ</TableHead>
-                    <TableHead className="text-right">Dư Có</TableHead>
-                    <TableHead>Đối tượng</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {importRows.slice(0, 8).map((r, i) => (
-                    <TableRow key={i}>
-                      <TableCell className="text-muted-foreground tabular-nums">{i + 1}</TableCell>
-                      <TableCell className="font-medium tabular-nums">{r.account_number || "—"}</TableCell>
-                      <TableCell className="text-right tabular-nums">{formatMoney(r.debit)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{formatMoney(r.credit)}</TableCell>
-                      <TableCell className="text-muted-foreground">{r.party_code ?? "—"}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-
-            {validation?.checked && (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
-                  <span className="text-muted-foreground">Tổng Nợ: <b className="tabular-nums text-foreground">{formatMoney(validation.totalDebit)}</b></span>
-                  <span className="text-muted-foreground">Tổng Có: <b className="tabular-nums text-foreground">{formatMoney(validation.totalCredit)}</b></span>
-                  <Badge className={cn("gap-1 border-transparent", validation.balanced ? "bg-success/12 text-success" : "bg-danger/12 text-danger")}>
-                    {validation.balanced ? <CheckCircle2 className="size-3.5" /> : <AlertTriangle className="size-3.5" />}
-                    {validation.balanced ? "Cân Nợ = Có" : "Chưa cân"}
-                  </Badge>
-                </div>
-
-                {validation.errors.length === 0 ? (
-                  <div className="flex items-center gap-2 rounded-lg border border-success/40 bg-success/5 px-3 py-2 text-sm text-success">
-                    <CheckCircle2 className="size-4" /> Không có lỗi — {validation.rowCount} dòng hợp lệ.
+          {/* Bước 4 — ghi sổ + kết quả */}
+          {step === 4 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              {!imported ? (
+                <>
+                  <div style={{ border: "1px solid var(--tk-border)", background: "var(--tk-surface2)", borderRadius: 10, padding: 14 }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 20, fontSize: "12.5px", fontVariantNumeric: "tabular-nums" }}>
+                      <span style={{ color: "var(--tk-muted)" }}>Số dòng: <b style={{ color: "var(--tk-text)" }}>{validation?.rowCount ?? importRows.length}</b></span>
+                      <span style={{ color: "var(--tk-muted)" }}>Tổng Nợ: <b style={{ color: "var(--tk-text)" }}>{formatMoney(validation?.totalDebit ?? 0)}</b></span>
+                      <span style={{ color: "var(--tk-muted)" }}>Tổng Có: <b style={{ color: "var(--tk-text)" }}>{formatMoney(validation?.totalCredit ?? 0)}</b></span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, color: validation?.balanced ? "var(--tk-success)" : "var(--tk-danger)", fontWeight: 600 }}>
+                        <span style={{ width: 6, height: 6, borderRadius: 99, background: "currentColor" }} />{validation?.balanced ? "Cân Nợ = Có" : "Chưa cân"}
+                      </span>
+                    </div>
                   </div>
-                ) : (
-                  <div className="overflow-x-auto rounded-lg border border-danger/40">
-                    <Table className="min-w-[420px]">
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead className="w-16">Dòng</TableHead>
-                          <TableHead>Mã lỗi</TableHead>
-                          <TableHead>Mô tả</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {validation.errors.map((er, i) => (
-                          <TableRow key={i}>
-                            <TableCell className="tabular-nums text-danger">{er.row}</TableCell>
-                            <TableCell className="font-mono text-xs">{er.code}</TableCell>
-                            <TableCell className="text-sm">{er.message}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
+                  {!validation?.balanced && (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--tk-danger)", fontSize: "12.5px" }}>
+                      Tổng Nợ chưa bằng tổng Có — không thể ghi sổ. Quay lại chỉnh tệp.
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, padding: "22px 10px", textAlign: "center" }}>
+                  <div style={{ width: 52, height: 52, borderRadius: 14, background: "var(--tk-success-soft)", color: "var(--tk-success)", display: "grid", placeItems: "center" }}>
+                    <svg viewBox="0 0 20 20" width={26} height={26} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M10 2.5a7.5 7.5 0 100 15 7.5 7.5 0 000-15zM6.5 10.2l2.3 2.3 4.7-5" /></svg>
                   </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ------------------------------------------------------------- Bước 4 */}
-        {step === 4 && (
-          <div className="space-y-4">
-            {!imported ? (
-              <>
-                <div className="rounded-lg border border-border bg-muted/30 p-4 text-sm">
-                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-                    <span className="text-muted-foreground">Số dòng: <b className="tabular-nums text-foreground">{validation?.rowCount ?? importRows.length}</b></span>
-                    <span className="text-muted-foreground">Tổng Nợ: <b className="tabular-nums text-foreground">{formatMoney(validation?.totalDebit ?? 0)}</b></span>
-                    <span className="text-muted-foreground">Tổng Có: <b className="tabular-nums text-foreground">{formatMoney(validation?.totalCredit ?? 0)}</b></span>
-                    <Badge className={cn("gap-1 border-transparent", validation?.balanced ? "bg-success/12 text-success" : "bg-danger/12 text-danger")}>
-                      {validation?.balanced ? "Cân Nợ = Có" : "Chưa cân"}
-                    </Badge>
-                  </div>
+                  <div style={{ fontSize: 15, fontWeight: 600 }}>{imported.posted ? "Đã ghi sổ số dư đầu kỳ" : "Đã nhập số dư đầu kỳ (nháp)"}</div>
+                  <div style={{ fontSize: "12.5px", color: "var(--tk-muted)" }}>{imported.count} dòng · {imported.posted ? "đã ghi sổ" : "chưa ghi sổ (chưa cân)"}</div>
                 </div>
-                {!validation?.balanced && (
-                  <p className="flex items-center gap-2 text-sm text-danger">
-                    <AlertTriangle className="size-4" /> Tổng Nợ chưa bằng tổng Có — không thể ghi sổ. Quay lại chỉnh tệp.
-                  </p>
-                )}
-              </>
-            ) : (
-              <div className="flex flex-col items-center gap-2 py-6 text-center">
-                <div className="grid size-14 place-items-center rounded-2xl bg-success/12 text-success [&_svg]:size-7">
-                  <CheckCircle2 />
-                </div>
-                <p className="text-base font-semibold">
-                  {imported.posted ? "Đã ghi sổ số dư đầu kỳ" : "Đã nhập số dư đầu kỳ (nháp)"}
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  {imported.count} dòng · {imported.posted ? "đã ghi sổ" : "chưa ghi sổ (chưa cân)"}
-                </p>
-              </div>
-            )}
-          </div>
-        )}
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Footer điều hướng */}
-        <DialogFooter className="gap-2 sm:gap-2">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 18px", borderTop: "1px solid var(--tk-border)", justifyContent: "flex-end" }}>
           {step > 1 && !imported && (
-            <Button variant="outline" disabled={busy} onClick={() => setStep((s) => (s - 1) as Step)}>
-              Quay lại
-            </Button>
+            <button disabled={busy} onClick={() => setStep((s) => (s - 1) as Step)} style={bdBtn(busy)}>← Quay lại</button>
           )}
-          {step < 3 && (
-            <Button disabled={!canNext} onClick={() => setStep((s) => (s + 1) as Step)}>
-              Tiếp tục
-            </Button>
-          )}
-          {step === 3 && (
-            <Button disabled={!canNext} onClick={() => setStep(4)}>
-              Tiếp tục
-            </Button>
+          <button disabled={busy} onClick={close} style={bdBtn(busy)}>Đóng</button>
+          {step < 4 && (
+            <button disabled={!canNext} onClick={() => setStep((s) => (s + 1) as Step)} style={primBtn(!canNext)}>Tiếp tục →</button>
           )}
           {step === 4 && !imported && (
-            <Button disabled={posting || !validation?.balanced} onClick={() => void runImport()}>
-              {posting ? <Loader2 className="size-4 animate-spin" /> : <BookCheck className="size-4" />} Ghi sổ
-            </Button>
+            <button disabled={posting || !validation?.balanced} onClick={() => void runImport()} style={primBtn(posting || !validation?.balanced)}>{posting ? "Đang ghi sổ…" : "Ghi sổ"}</button>
           )}
           {step === 4 && imported && (
-            <Button onClick={() => onOpenChange(false)}>Xong</Button>
+            <button onClick={() => onOpenChange(false)} style={primBtn()}>Xong</button>
           )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </div>
+      </div>
+    </div>
   );
 }

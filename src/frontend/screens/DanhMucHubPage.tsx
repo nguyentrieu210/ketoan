@@ -1,173 +1,177 @@
-import type { ReactNode } from "react";
+import type { CSSProperties } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ListTree, Users, ChevronRight, FolderTree } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
-import { cn } from "@/lib/utils";
-import { PageHeader } from "@/components/kit/PageHeader";
-import { Card } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Badge } from "@/components/ui/badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
-type HubCardDef = {
-  key: string;
-  to: string;
-  title: string;
-  description: string;
-  icon: ReactNode;
-  tone: string;
-  /** Số bản ghi (undefined = chưa nạp/không đếm). */
-  count?: number;
-  loading?: boolean;
-  unit: string;
+/* ============================================================================
+ * Danh mục (hub) — port 1:1 từ vn_accounting masters/MasterHub.vue (design Toka,
+ * inline-style + --tk-*, base 13.5px). Grid thẻ nhóm theo chủ đề + bảng quy tắc
+ * đánh số chứng từ. Wiring REST KeToan:
+ *   GET /accounts (đếm), GET /parties?party_type=… (đếm), GET /sequences (quy tắc số).
+ * Các danh mục chưa có endpoint KeToan → count "—", bấm báo "đang phát triển".
+ * ========================================================================== */
+
+type SeqItem = { voucher_type: string; label: string; prefix: string; next_no: number; format: string; preview: string };
+
+// Nhóm hub 1:1 theo cây Danh mục MISA (masterConfig.HUB_GROUPS).
+const HUB_GROUPS: Array<{ name: string; items: string[] }> = [
+  { name: "Đối tượng", items: ["Khách hàng", "Nhà cung cấp", "Nhân viên", "Nhóm khách hàng", "Nhóm nhà cung cấp"] },
+  { name: "Vật tư, hàng hóa", items: ["Hàng hóa, dịch vụ", "Nhóm vật tư hàng hóa", "Kho", "Đơn vị tính"] },
+  { name: "Tài khoản", items: ["Hệ thống tài khoản"] },
+  { name: "Chi phí", items: ["Khoản mục chi phí", "Đối tượng tập hợp chi phí", "Công trình, dự án", "Loại công trình"] },
+  { name: "Ngân hàng", items: ["Ngân hàng", "Tài khoản ngân hàng"] },
+  { name: "Cơ cấu tổ chức", items: ["Phòng ban"] },
+  { name: "Tài sản", items: ["Loại tài sản cố định", "Loại công cụ dụng cụ"] },
+  { name: "Khác", items: ["Điều khoản thanh toán", "Loại tiền", "Mã thống kê", "Mục thu / chi", "Hợp đồng"] },
+];
+
+// Danh mục có màn hình thật trong KeToan (điều hướng + đếm thật).
+const ROUTED: Record<string, string> = {
+  "Hệ thống tài khoản": "/danh-muc/tai-khoan",
+  "Khách hàng": "/danh-muc/doi-tuong?type=customer",
+  "Nhà cung cấp": "/danh-muc/doi-tuong?type=supplier",
 };
 
-function HubCard({ def, onOpen }: { def: HubCardDef; onOpen: () => void }) {
-  return (
-    <Card className="p-0">
-      <button
-        type="button"
-        onClick={onOpen}
-        className="flex w-full items-start gap-4 rounded-lg p-5 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span className={cn("grid size-11 shrink-0 place-items-center rounded-xl [&_svg]:size-6", def.tone)} aria-hidden>
-          {def.icon}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="truncate text-base font-semibold">{def.title}</h2>
-            <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-          </div>
-          <p className="mt-1 text-sm text-muted-foreground">{def.description}</p>
-          <div className="mt-3 text-sm">
-            {def.loading ? (
-              <Skeleton className="h-5 w-24" />
-            ) : def.count === undefined ? (
-              <span className="text-muted-foreground">Mở để xem</span>
-            ) : (
-              <span className="font-medium tabular-nums">
-                {def.count.toLocaleString("vi-VN")} <span className="font-normal text-muted-foreground">{def.unit}</span>
-              </span>
-            )}
-          </div>
-        </div>
-      </button>
-    </Card>
-  );
-}
+const TOTAL_ITEMS = HUB_GROUPS.reduce((a, g) => a + g.items.length, 0);
 
-/**
- * Danh mục (hub) — doc 44 §C. Trang điều hướng gom các danh mục dùng chung:
- * Hệ thống tài khoản (COA) và Đối tượng (KH/NCC). Mỗi thẻ kèm đếm nhanh nếu rẻ.
- */
 export default function DanhMucHubPage() {
-  const navigate = useNavigate();
+  const nav = useNavigate();
   const currentId = useCompanyStore((s) => s.currentId);
 
-  // Đếm tài khoản (GET /accounts trả items[]) — dùng items.length.
   const accountsQuery = useQuery({
     queryKey: ["accounts", "count", currentId],
     enabled: !!currentId,
     staleTime: 60_000,
     queryFn: () => api.get<{ items: unknown[] }>("/accounts"),
   });
-
-  // Đếm đối tượng (GET /parties trả total).
-  const partiesQuery = useQuery({
-    queryKey: ["parties", "count", currentId],
+  const custQuery = useQuery({
+    queryKey: ["parties", "count", currentId, "customer"],
     enabled: !!currentId,
     staleTime: 60_000,
-    queryFn: () => api.get<{ total: number }>("/parties", { limit: 1 }),
+    queryFn: () => api.get<{ total: number }>("/parties", { party_type: "customer", limit: 1 }),
   });
-
-  // Quy tắc đánh số chứng từ (read-only) — doc 44 §C.1.
+  const supQuery = useQuery({
+    queryKey: ["parties", "count", currentId, "supplier"],
+    enabled: !!currentId,
+    staleTime: 60_000,
+    queryFn: () => api.get<{ total: number }>("/parties", { party_type: "supplier", limit: 1 }),
+  });
   const seqQuery = useQuery({
     queryKey: ["sequences", currentId],
     enabled: !!currentId,
     staleTime: 60_000,
-    queryFn: () => api.get<{ items: Array<{ voucher_type: string; label: string; prefix: string; next_no: number; format: string; preview: string }> }>("/sequences"),
+    queryFn: () => api.get<{ items: SeqItem[] }>("/sequences"),
   });
 
-  const cards: HubCardDef[] = [
-    {
-      key: "accounts",
-      to: "/danh-muc/tai-khoan",
-      title: "Hệ thống tài khoản",
-      description: "Danh mục tài khoản (COA) theo Thông tư — cây tài khoản Nợ/Có dùng để hạch toán.",
-      icon: <ListTree />,
-      tone: "bg-primary/12 text-primary",
-      count: accountsQuery.data ? accountsQuery.data.items.length : undefined,
-      loading: !!currentId && accountsQuery.isLoading,
-      unit: "tài khoản",
-    },
-    {
-      key: "parties",
-      to: "/danh-muc/doi-tuong",
-      title: "Đối tượng (KH / NCC)",
-      description: "Khách hàng và nhà cung cấp — theo dõi công nợ phải thu 131 / phải trả 331.",
-      icon: <Users />,
-      tone: "bg-success/12 text-success",
-      count: partiesQuery.data ? partiesQuery.data.total : undefined,
-      loading: !!currentId && partiesQuery.isLoading,
-      unit: "đối tượng",
-    },
-  ];
+  function countOf(name: string): string {
+    if (name === "Hệ thống tài khoản") return accountsQuery.isLoading ? "…" : accountsQuery.data ? String(accountsQuery.data.items.length) : "—";
+    if (name === "Khách hàng") return custQuery.isLoading ? "…" : custQuery.data ? custQuery.data.total.toLocaleString("vi-VN") : "—";
+    if (name === "Nhà cung cấp") return supQuery.isLoading ? "…" : supQuery.data ? supQuery.data.total.toLocaleString("vi-VN") : "—";
+    return "—";
+  }
+
+  function openItem(name: string) {
+    const to = ROUTED[name];
+    if (to) nav(to);
+    else toast.info(`Danh mục "${name}" đang được phát triển.`);
+  }
+
+  const th: CSSProperties = { background: "var(--tk-surface2)", borderBottom: "1px solid var(--tk-border)", textAlign: "left", fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap" };
+  const seqRows = seqQuery.data?.items ?? [];
+  const seqState: "loading" | "error" | "empty" | "data" = seqQuery.isLoading ? "loading" : seqQuery.isError ? "error" : seqRows.length === 0 ? "empty" : "data";
 
   return (
-    <div className="space-y-5">
-      <PageHeader
-        title="Danh mục"
-        subtitle="Trung tâm danh mục dùng chung cho hạch toán (doc 44 §C)"
-        icon={<FolderTree />}
-      />
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        {cards.map((def) => (
-          <HubCard key={def.key} def={def} onOpen={() => navigate(def.to)} />
-        ))}
-      </div>
-
-      {/* Quy tắc đánh số chứng từ (doc 44 §C.1) — chỉ xem, cấp số thật khi ghi sổ. */}
-      <Card className="p-0">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-base font-semibold">Quy tắc đánh số chứng từ</h2>
-          <span className="text-xs text-muted-foreground">Số cấp tự động khi ghi sổ, reset theo năm</span>
-        </div>
-        {seqQuery.isLoading ? (
-          <div className="p-4"><Skeleton className="h-32 w-full" /></div>
-        ) : (
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-muted/40">
-                  <TableHead>Loại chứng từ</TableHead>
-                  <TableHead>Tiền tố</TableHead>
-                  <TableHead className="text-right">Số tiếp theo</TableHead>
-                  <TableHead>Định dạng</TableHead>
-                  <TableHead>Xem trước</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {(seqQuery.data?.items ?? []).map((s) => (
-                  <TableRow key={s.voucher_type}>
-                    <TableCell className="font-medium">{s.label} <span className="text-muted-foreground">({s.voucher_type})</span></TableCell>
-                    <TableCell className="tabular-nums">{s.prefix}</TableCell>
-                    <TableCell className="text-right tabular-nums">{s.next_no}</TableCell>
-                    <TableCell className="font-mono text-xs text-muted-foreground">{s.format}</TableCell>
-                    <TableCell><Badge variant="secondary" className="font-mono">{s.preview}</Badge></TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+    <div style={{ flex: 1, overflow: "auto" }}>
+      <div style={{ maxWidth: 1280, margin: "0 auto", padding: "20px 24px 40px", fontSize: "13.5px", color: "var(--tk-text)" }}>
+        {/* Tiêu đề */}
+        <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 16 }}>
+          <div style={{ flex: 1 }}>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 600, letterSpacing: "-.02em" }}>Danh mục</h1>
+            <div style={{ fontSize: "12.5px", color: "var(--tk-faint)", marginTop: 2 }}>{TOTAL_ITEMS} danh mục nhóm theo chủ đề — mỗi danh mục là danh sách + form side-panel</div>
           </div>
-        )}
-      </Card>
+        </div>
 
-      <p className="text-xs text-muted-foreground">
-        Các danh mục khác (kho, khoản mục chi phí, bộ phận…) sẽ được bổ sung ở phase sau theo doc 44 §C.
-      </p>
+        {/* Grid thẻ nhóm */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }} className="tk-hub-grid">
+          {HUB_GROUPS.map((g) => (
+            <div key={g.name} style={{ background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, padding: "14px 15px", boxShadow: "var(--tk-shadow)" }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: "var(--tk-faint)", textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 8 }}>{g.name}</div>
+              {g.items.map((name) => {
+                const routed = !!ROUTED[name];
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => openItem(name)}
+                    className="tk-hv2"
+                    style={{ display: "flex", alignItems: "center", gap: 9, width: "100%", padding: "7px 8px", border: "none", borderRadius: 7, background: "transparent", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}
+                  >
+                    <span style={{ flex: 1, fontSize: "12.5px", color: routed ? "var(--tk-text)" : "var(--tk-muted)", fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
+                    {!routed && <span style={{ fontSize: 10, fontWeight: 600, color: "var(--tk-faint)", border: "1px solid var(--tk-border)", borderRadius: 5, padding: "1px 5px", flex: "none" }}>đang xây</span>}
+                    <span style={{ fontSize: "11.5px", color: "var(--tk-faint)", fontVariantNumeric: "tabular-nums" }}>{countOf(name)}</span>
+                    <svg viewBox="0 0 20 20" width={12} height={12} style={{ color: "var(--tk-faint)", flex: "none" }} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M8 6l4 4-4 4" /></svg>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+
+        {/* Quy tắc đánh số chứng từ */}
+        <div style={{ marginTop: 14, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, boxShadow: "var(--tk-shadow)", overflow: "hidden" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "13px 16px", borderBottom: "1px solid var(--tk-border)", flexWrap: "wrap" }}>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>Quy tắc đánh số chứng từ — quản lý tập trung</span>
+            <span style={{ fontSize: "11.5px", color: "var(--tk-faint)" }}>Số cấp tự động khi ghi sổ, reset theo năm · chỉ xem</span>
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12.5px" }}>
+              <thead><tr>
+                <th style={{ ...th, padding: "6px 16px" }}>Loại chứng từ</th>
+                <th style={{ ...th, padding: "6px 12px" }}>Tiền tố</th>
+                <th style={{ ...th, padding: "6px 12px", textAlign: "right" }}>Số tiếp theo</th>
+                <th style={{ ...th, padding: "6px 12px" }}>Định dạng</th>
+                <th style={{ ...th, padding: "6px 16px" }}>Xem trước</th>
+              </tr></thead>
+              <tbody>
+                {seqState === "loading" && Array.from({ length: 3 }).map((_, i) => (
+                  <tr key={i}>
+                    {Array.from({ length: 5 }).map((__, ci) => (
+                      <td key={ci} style={{ padding: ci === 0 || ci === 4 ? "10px 16px" : "10px 12px", borderBottom: "1px solid var(--tk-border)" }}><div className="tk-skel" style={{ height: 10, borderRadius: 5, width: ci === 0 ? "65%" : "40%" }} /></td>
+                    ))}
+                  </tr>
+                ))}
+                {seqState === "error" && (
+                  <tr><td colSpan={5} style={{ padding: "28px 16px", textAlign: "center" }}>
+                    <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--tk-danger)", marginBottom: 4 }}>Không tải được quy tắc đánh số</div>
+                    <button onClick={() => void seqQuery.refetch()} style={{ height: 28, padding: "0 12px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Thử lại</button>
+                  </td></tr>
+                )}
+                {seqState === "empty" && (
+                  <tr><td colSpan={5} style={{ padding: "28px 16px", textAlign: "center" }}>
+                    <div style={{ fontSize: "12.5px", fontWeight: 600, marginBottom: 4 }}>Chưa có quy tắc đánh số</div>
+                    <div style={{ fontSize: "11.5px", color: "var(--tk-faint)" }}>Số chứng từ sẽ được cấp tự động khi ghi sổ.</div>
+                  </td></tr>
+                )}
+                {seqState === "data" && seqRows.map((r) => (
+                  <tr key={r.voucher_type} className="tk-hv2">
+                    <td style={{ padding: "8px 16px", borderBottom: "1px solid var(--tk-border)", fontWeight: 500 }}>{r.label} <span style={{ color: "var(--tk-faint)" }}>({r.voucher_type})</span></td>
+                    <td style={{ padding: "8px 12px", borderBottom: "1px solid var(--tk-border)", fontVariantNumeric: "tabular-nums", fontWeight: 600, color: "var(--tk-primary)" }}>{r.prefix}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: "1px solid var(--tk-border)", fontVariantNumeric: "tabular-nums", textAlign: "right" }}>{r.next_no}</td>
+                    <td style={{ padding: "8px 12px", borderBottom: "1px solid var(--tk-border)", color: "var(--tk-faint)", fontFamily: "ui-monospace, monospace", fontSize: 11 }}>{r.format}</td>
+                    <td style={{ padding: "8px 16px", borderBottom: "1px solid var(--tk-border)" }}><span style={{ fontSize: 11, fontWeight: 600, color: "var(--tk-muted)", background: "var(--tk-surface2)", border: "1px solid var(--tk-border)", borderRadius: 5, padding: "2px 8px", fontVariantNumeric: "tabular-nums" }}>{r.preview}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <p style={{ fontSize: "11.5px", color: "var(--tk-faint)", marginTop: 12 }}>
+          Các danh mục còn lại (kho, khoản mục chi phí, phòng ban…) sẽ được bổ sung ở phase sau.
+        </p>
+      </div>
     </div>
   );
 }

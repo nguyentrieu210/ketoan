@@ -1,21 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  AlertTriangle, CalendarRange, CheckCircle2, Clock, Download, Info, Printer, RefreshCw, Save,
-} from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
-import { formatMoney, formatDateVN, todayIso } from "@/shared/format";
-import { cn } from "@/lib/utils";
-import { StateBlock, type ViewState } from "@/components/kit/StateBlock";
-import { LinkField } from "@/components/kit/LinkField";
-import { AccountFormDialog, renderAccountOption, type AccountLite } from "@/components/forms/AccountFormDialog";
-import { PartyFormDialog, renderPartyOption, type PartyLite } from "@/components/forms/PartyFormDialog";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatDateVN, todayIso } from "@/shared/format";
+import type { AccountLite } from "@/components/forms/AccountFormDialog";
+import type { PartyLite } from "@/components/forms/PartyFormDialog";
 import { FilterChip } from "./FilterChip";
 import {
   addSavedFilter, loadSavedFilters,
@@ -23,12 +13,15 @@ import {
 } from "./reportCatalog";
 
 /* ---------------------------------------------------------------------------
- * Report Viewer generic (doc 44 §I.3) — nơi Sổ cái/BCTC THỰC SỰ render.
- * Gọi GET /reports/:code → envelope { columns, rows, summary, meta } → dựng bảng
- * ĐỘNG hoàn toàn từ `columns`/`rows`:
- *   - text: canh trái ; currency/int/percent: canh phải + tabular-nums, âm bọc ngoặc đỏ ;
- *   - cột index 0 thụt lề = _indent*16px (drill cây) ; dòng _bold in đậm ;
- *   - footer: summary (nhãn:giá trị) khi có ; B03 not_available → "sắp có".
+ * ReportViewer — panel phải Trung tâm báo cáo (port 1:1 reports/ReportViewer.vue).
+ * Sổ cái / BCTC đều render qua ĐÂY: GET /reports/:code → envelope { code, title,
+ * columns, rows, summary, meta } dựng bảng ĐỘNG:
+ *   - currency/int/percent: canh phải, tabular-nums, âm bọc ngoặc đỏ ;
+ *   - cột 0 thụt lề _indent*16px (cây) ; dòng _bold in đậm ;
+ *   - footer summary (nhãn:giá trị) ; B03 not_available → khối "sắp có".
+ * Filter bar pill: Kỳ / Đến ngày (as_of) · Tài khoản (needsAccount) · Đối tượng
+ * (needsParty). Lưu bộ lọc (localStorage) · Xuất Excel (client) · In (#print-area).
+ * Inline-style + --tk-*, base 13.5px. Wiring REST KeToan (api.get), KHÔNG Frappe.
  * ------------------------------------------------------------------------- */
 
 export type ReportViewerProps = {
@@ -38,6 +31,8 @@ export type ReportViewerProps = {
   /** Gọi sau khi lưu bộ lọc — để trang cha reload danh sách "Đã lưu". */
   onFilterSaved?: () => void;
 };
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}/;
 
 /** Khoảng tháng hiện tại [từ, đến] (mặc định cho báo cáo theo kỳ). */
 function currentMonthRange(): { from: string; to: string } {
@@ -49,45 +44,38 @@ function currentMonthRange(): { from: string; to: string } {
   return { from: `${y}-${mm}-01`, to: `${y}-${mm}-${String(last).padStart(2, "0")}` };
 }
 
-/* ===== Tiền có dấu: âm → đỏ bọc ngoặc; 0 → mờ (doc 44 §0). ===== */
-function SignedMoney({ value }: { value: number | null | undefined }) {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return <span className="text-muted-foreground">—</span>;
-  }
-  const neg = value < 0;
-  return (
-    <span className={cn("tabular-nums", neg && "text-danger", value === 0 && "text-muted-foreground")}>
-      {neg ? `(${formatMoney(Math.abs(value))})` : formatMoney(value)}
-    </span>
-  );
+function isNumType(t: ReportColType): boolean {
+  return t === "currency" || t === "int";
 }
-
-function formatPercent(n: number): string {
-  const v = Math.round(n * 100) / 100;
-  return `${v.toLocaleString("vi-VN")}%`;
+/** Số → "1.234.567", âm → "(1.234.567)", rỗng → "". */
+function fmtNum(v: unknown): string {
+  if (v === "" || v === null || v === undefined) return "";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  const abs = Math.round(Math.abs(n)).toLocaleString("vi-VN");
+  return n < 0 ? `(${abs})` : abs;
 }
-
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}/;
-
-/** 1 ô bảng — render theo `type` cột (thuần data-driven). */
-function ReportCell({ value, type }: { value: unknown; type: ReportColType }) {
-  if (type === "currency" || type === "int") {
-    const n = typeof value === "number" ? value : value == null || value === "" ? null : Number(value);
-    return <SignedMoney value={n} />;
-  }
+function cellText(value: unknown, type: ReportColType): string {
   if (type === "percent") {
-    const n = typeof value === "number" ? value : Number(value);
-    if (!Number.isFinite(n)) return <span className="text-muted-foreground">—</span>;
-    return <span className={cn("tabular-nums", n < 0 && "text-danger")}>{formatPercent(n)}</span>;
+    if (value === "" || value === null || value === undefined) return "";
+    const n = Number(value);
+    if (!Number.isFinite(n)) return String(value);
+    return `${(Math.round(n * 100) / 100).toLocaleString("vi-VN")}%`;
   }
-  // text — format chuỗi trông giống ISO date sang dd/MM/yyyy (đồng bộ token ngày).
-  if (value == null || value === "") return <span className="text-muted-foreground">—</span>;
+  if (isNumType(type)) return fmtNum(value);
+  if (value === null || value === undefined || value === "") return "";
   const s = String(value);
-  if (ISO_DATE_RE.test(s)) return <span className="tabular-nums">{formatDateVN(s)}</span>;
-  return <span>{s}</span>;
+  return ISO_DATE_RE.test(s) ? formatDateVN(s) : s;
+}
+function cellNeg(value: unknown, type: ReportColType): boolean {
+  if (type === "percent" || isNumType(type)) {
+    const n = Number(value);
+    return Number.isFinite(n) && n < 0;
+  }
+  return false;
 }
 
-/* ===== Footer: summary (nhãn tiếng Việt) — tile số + badge cân đối. ===== */
+/* ===== Footer: nhãn tiếng Việt cho summary. ===== */
 const SUMMARY_LABELS: Record<string, string> = {
   total_opening_debit: "Tổng dư đầu Nợ",
   total_opening_credit: "Tổng dư đầu Có",
@@ -115,56 +103,6 @@ function summaryLabel(key: string): string {
   return SUMMARY_LABELS[key] ?? key.replace(/_/g, " ");
 }
 
-function SummaryFooter({ summary }: { summary?: Record<string, unknown> }) {
-  if (!summary) return null;
-  const numeric = Object.entries(summary).filter(([, v]) => typeof v === "number") as Array<[string, number]>;
-  const balanced = "balanced" in summary ? Boolean(summary.balanced) : null;
-  if (numeric.length === 0 && balanced === null) return null;
-
-  return (
-    <div className="space-y-2">
-      {balanced !== null && (
-        <div
-          className={cn(
-            "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm",
-            balanced ? "border-success/30 bg-success/8 text-success" : "border-danger/30 bg-danger/8 text-danger",
-          )}
-        >
-          {balanced ? <CheckCircle2 className="size-4" /> : <AlertTriangle className="size-4" />}
-          {balanced ? "Cân đối: khớp Nợ = Có." : "Chưa cân: rà soát chứng từ / số dư đầu kỳ."}
-        </div>
-      )}
-      {numeric.length > 0 && (
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {numeric.map(([k, v]) => (
-            <div key={k} className="rounded-lg border border-border bg-muted/30 px-3 py-2">
-              <div className="text-xs text-muted-foreground">{summaryLabel(k)}</div>
-              <div className="mt-0.5 text-base font-semibold">
-                <SignedMoney value={v} />
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Khối "sắp có" cho B03 / báo cáo not_available. */
-function NotAvailableBlock({ title }: { title: string }) {
-  return (
-    <div className="flex min-h-[240px] flex-col items-center justify-center rounded-lg border border-dashed border-border px-6 py-12 text-center">
-      <div className="mb-3 grid size-14 place-items-center rounded-2xl bg-muted text-muted-foreground [&_svg]:size-7" aria-hidden>
-        <Clock />
-      </div>
-      <p className="text-base font-semibold">{title}</p>
-      <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-        Báo cáo này sắp có trong phiên bản tới. Vui lòng dùng các báo cáo khả dụng khác.
-      </p>
-    </div>
-  );
-}
-
 /** ISO datetime → "HH:MM dd/MM/yyyy". */
 function formatGeneratedAt(iso: string): string {
   const d = new Date(iso);
@@ -174,11 +112,20 @@ function formatGeneratedAt(iso: string): string {
   return `${hh}:${mm} ${formatDateVN(iso)}`;
 }
 
+const inlineInput: React.CSSProperties = {
+  border: "none", outline: "none", background: "transparent",
+  color: "var(--tk-text)", fontSize: 12, fontFamily: "inherit",
+};
+const ghostBtn: React.CSSProperties = {
+  height: 30, padding: "0 11px", border: "1px solid var(--tk-border)", borderRadius: 7,
+  background: "var(--tk-surface)", color: "var(--tk-muted)", fontSize: 12, fontWeight: 500,
+  cursor: "pointer", fontFamily: "inherit",
+};
+
 export function ReportViewer({ entry, initialFilters, onFilterSaved }: ReportViewerProps) {
   const currentId = useCompanyStore((s) => s.currentId);
-
   const monthDefault = currentMonthRange();
-  // State bộ lọc — khởi tạo từ initialFilters (viewer remount theo key khi mở lại).
+
   const [from, setFrom] = useState(initialFilters?.from ?? (entry.asOfOnly ? "" : monthDefault.from));
   const [to, setTo] = useState(initialFilters?.to ?? (entry.asOfOnly ? "" : monthDefault.to));
   const [asOf, setAsOf] = useState(initialFilters?.asOf ?? (entry.asOfOnly ? todayIso() : ""));
@@ -186,7 +133,41 @@ export function ReportViewer({ entry, initialFilters, onFilterSaved }: ReportVie
   const [party, setParty] = useState<PartyLite | null>(initialFilters?.party ?? null);
 
   const needsAccount = !!entry.needsAccount;
+  const needsParty = !!entry.needsParty;
   const accountId = account?.id ?? null;
+
+  /* ===== Danh mục cho select (native, phong cách Toka) ===== */
+  const accountsQuery = useQuery({
+    queryKey: ["report-accounts", currentId],
+    enabled: !!currentId && needsAccount,
+    retry: false,
+    queryFn: () => api.get<{ items: AccountLite[] }>("/accounts", { is_group: "0" }),
+  });
+  const accountOptions = accountsQuery.data?.items ?? [];
+
+  const partiesQuery = useQuery({
+    queryKey: ["report-parties", currentId],
+    enabled: !!currentId && needsParty,
+    retry: false,
+    queryFn: () => api.get<{ items: PartyLite[] }>("/parties", { limit: 500 }),
+  });
+  const partyOptions = partiesQuery.data?.items ?? [];
+
+  // Tự chọn tài khoản đầu (ưu tiên 131 như bản Toka) khi chưa có lựa chọn.
+  useEffect(() => {
+    if (!needsAccount || account || accountOptions.length === 0) return;
+    const pick =
+      accountOptions.find((a) => (a.account_number ?? a.account_code ?? "").startsWith("131")) ?? accountOptions[0];
+    setAccount(pick);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needsAccount, accountOptions.length]);
+
+  // Giữ tài khoản/đối tượng đã chọn trong danh sách select dù chưa nạp kịp.
+  const accountSelect =
+    account && !accountOptions.some((a) => a.id === account.id) ? [account, ...accountOptions] : accountOptions;
+  const partySelect =
+    party && !partyOptions.some((p) => p.id === party.id) ? [party, ...partyOptions] : partyOptions;
+
   const ready = !!currentId && !entry.disabled && (!needsAccount || !!accountId);
 
   const query = useQuery({
@@ -201,7 +182,7 @@ export function ReportViewer({ entry, initialFilters, onFilterSaved }: ReportVie
         if (to) params.to = to;
       }
       if (needsAccount && accountId) params.account = accountId;
-      if (entry.needsParty && party) params.party = party.id;
+      if (needsParty && party) params.party = party.id;
       return api.get<ReportEnvelope>(`/reports/${entry.code}`, params);
     },
   });
@@ -211,25 +192,26 @@ export function ReportViewer({ entry, initialFilters, onFilterSaved }: ReportVie
   const hasData = !!data && !data.not_available && data.rows.length > 0;
   const errIsPerm = query.error instanceof ApiError && query.error.code === "PERMISSION_DENIED";
   const needAccountPrompt = needsAccount && !accountId;
+  const title = data?.title ?? entry.name;
 
-  const state: ViewState = entry.disabled
-    ? "success"
+  type Show = "loading" | "error" | "perm" | "empty-account" | "empty" | "notavail" | "data";
+  const show: Show = entry.disabled
+    ? "notavail"
     : !currentId
       ? "loading"
       : needAccountPrompt
-        ? "empty-new"
+        ? (accountsQuery.isLoading ? "loading" : "empty-account")
         : query.isLoading
           ? "loading"
           : query.isError
-            ? errIsPerm ? "permission-denied" : "error"
+            ? errIsPerm ? "perm" : "error"
             : data?.not_available
-              ? "success"
+              ? "notavail"
               : !data || data.rows.length === 0
-                ? "empty-new"
-                : "success";
+                ? "empty"
+                : "data";
 
-  /* ===== Hành động thanh header ===== */
-
+  /* ===== Hành động ===== */
   function saveCurrentFilter() {
     const filters: ReportFilters = entry.asOfOnly
       ? { asOf: asOf || undefined, account, party }
@@ -257,7 +239,7 @@ export function ReportViewer({ entry, initialFilters, onFilterSaved }: ReportVie
           `<tr>${data.columns
             .map((col) => {
               const v = r[col.key];
-              const cell = col.type === "currency" || col.type === "int" ? (typeof v === "number" ? v : "") : esc(v);
+              const cell = isNumType(col.type) ? (typeof v === "number" ? v : "") : esc(v);
               return `<td>${cell}</td>`;
             })
             .join("")}</tr>`,
@@ -275,214 +257,230 @@ export function ReportViewer({ entry, initialFilters, onFilterSaved }: ReportVie
     toast.success("Đã xuất Excel.");
   }
 
-  const title = data?.title ?? entry.name;
+  /* ===== Summary footer ===== */
+  const summaryNumeric = data?.summary
+    ? (Object.entries(data.summary).filter(([, v]) => typeof v === "number") as Array<[string, number]>)
+    : [];
+  const balanced = data?.summary && "balanced" in data.summary ? Boolean(data.summary.balanced) : null;
 
   return (
-    <div className="space-y-3">
-      {/* Style @media print: chỉ in #print-area (doc 44 §I.3). */}
+    <div style={{ fontSize: "13.5px", color: "var(--tk-text)" }}>
       <style>{`@media print {
         body * { visibility: hidden !important; }
         #print-area, #print-area * { visibility: visible !important; }
-        #print-area { position: absolute; inset: 0; margin: 0; border: 0; }
-      }`}</style>
+        #print-area { position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; border: none !important; box-shadow: none !important; }
+        #print-area > div { max-height: none !important; overflow: visible !important; }
+      }
+      .bc-spin { display: inline-block; animation: bcspin .7s linear infinite; }
+      @keyframes bcspin { to { transform: rotate(360deg); } }`}</style>
 
-      {/* Header: badge mã + tên + [Lưu bộ lọc · Xuất Excel · In · ↻] */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <Badge variant="outline" className="shrink-0 font-mono text-xs tabular-nums">{entry.shortCode}</Badge>
-          <h2 className="truncate text-base font-semibold sm:text-lg">{title}</h2>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <Button variant="outline" size="sm" onClick={saveCurrentFilter} disabled={entry.disabled}>
-            <Save className="size-4" /> Lưu bộ lọc
-          </Button>
-          <Button variant="outline" size="sm" onClick={exportExcel} disabled={!hasData}>
-            <Download className="size-4" /> Xuất Excel
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => window.print()} disabled={!hasData}>
-            <Printer className="size-4" /> In
-          </Button>
-          <Button variant="outline" size="icon" onClick={() => void query.refetch()} aria-label="Tải lại" disabled={!ready}>
-            <RefreshCw className={cn("size-4", query.isFetching && "animate-spin")} />
-          </Button>
-        </div>
+      {/* Header: badge mã + tên + [Lưu bộ lọc · Xuất Excel · PDF · In] */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span style={{ fontSize: "10.5px", fontWeight: 600, color: "var(--tk-primary)", background: "var(--tk-primary-soft)", borderRadius: 5, padding: "3px 8px", fontVariantNumeric: "tabular-nums" }}>{entry.shortCode}</span>
+        <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600, letterSpacing: "-.01em" }}>{title}</h2>
+        <div style={{ flex: 1 }} />
+        <button onClick={saveCurrentFilter} disabled={entry.disabled} style={{ ...ghostBtn, opacity: entry.disabled ? 0.5 : 1 }}>Lưu bộ lọc</button>
+        <button onClick={exportExcel} disabled={!hasData} style={{ ...ghostBtn, opacity: hasData ? 1 : 0.5, cursor: hasData ? "pointer" : "not-allowed" }}>Xuất Excel</button>
+        <button disabled title="Chưa kết nối mẫu in PDF server — dùng nút In (Ctrl+P → Lưu PDF)" style={{ ...ghostBtn, color: "var(--tk-faint)", cursor: "not-allowed", opacity: 0.6 }}>PDF</button>
+        <button
+          onClick={() => window.print()}
+          disabled={!hasData}
+          style={{ display: "flex", alignItems: "center", gap: 6, height: 30, padding: "0 12px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: 12, fontWeight: 600, cursor: hasData ? "pointer" : "not-allowed", opacity: hasData ? 1 : 0.5, fontFamily: "inherit" }}
+        >
+          <svg viewBox="0 0 20 20" width={13} height={13} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M6 7V3h8v4M6 14H3.5V7h13V14H14M6 11.5h8V17H6z" /></svg>
+          In
+        </button>
       </div>
 
-      {/* Filter bar chip-pill */}
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Filter bar */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
         {entry.asOfOnly ? (
-          <FilterChip label="Đến ngày" icon={<CalendarRange />} active={!!asOf} value={asOf ? formatDateVN(asOf) : "Hiện tại"}>
-            <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Số dư đến ngày</label>
-              <Input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} className="w-44" />
-            </div>
+          <FilterChip label="Đến ngày:">
+            <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} style={inlineInput} />
           </FilterChip>
         ) : (
-          <FilterChip
-            label="Kỳ"
-            icon={<CalendarRange />}
-            active={!!(from || to)}
-            value={from || to ? `${from ? formatDateVN(from) : "…"} – ${to ? formatDateVN(to) : "…"}` : "Toàn bộ"}
-          >
-            <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <label className="text-xs text-muted-foreground">Từ ngày</label>
-                  <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="w-40" />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs text-muted-foreground">Đến ngày</label>
-                  <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="w-40" />
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    const r = currentMonthRange();
-                    setFrom(r.from);
-                    setTo(r.to);
-                  }}
-                >
-                  Tháng này
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setFrom("");
-                    setTo("");
-                  }}
-                >
-                  Xoá kỳ
-                </Button>
-              </div>
-            </div>
+          <FilterChip label="Kỳ:">
+            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} style={inlineInput} />
+            <span style={{ color: "var(--tk-faint)" }}>→</span>
+            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} style={inlineInput} />
           </FilterChip>
         )}
 
         {needsAccount && (
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-muted-foreground">Tài khoản</span>
-            <LinkField<AccountLite>
-              resource="accounts"
-              value={accountId}
-              onChange={(id, rec) => setAccount(id ? rec ?? null : null)}
-              params={{ status: "active" }}
-              seedRecords={account ? [account] : undefined}
-              renderOption={renderAccountOption}
-              placeholder="Chọn tài khoản…"
-              searchPlaceholder="Tìm số hiệu / tên tài khoản…"
-              emptyText="Không thấy tài khoản."
-              allowCreate={false}
-              createForm={() => <AccountFormDialog onSaved={() => {}} />}
-              className="h-8 w-[240px] rounded-full text-xs"
-            />
-          </div>
+          <FilterChip label="Tài khoản:">
+            <select
+              value={accountId ?? ""}
+              onChange={(e) => setAccount(accountSelect.find((a) => a.id === e.target.value) ?? null)}
+              style={{ ...inlineInput, maxWidth: 260, cursor: "pointer" }}
+            >
+              {accountSelect.length === 0 && <option value="">— (chưa có tài khoản) —</option>}
+              {accountSelect.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {(a.account_number ?? a.account_code)} — {a.account_name}
+                </option>
+              ))}
+            </select>
+          </FilterChip>
         )}
 
-        {entry.needsParty && (
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs text-muted-foreground">Đối tượng</span>
-            <LinkField<PartyLite>
-              resource="parties"
-              value={party?.id ?? null}
-              onChange={(id, rec) => setParty(id ? rec ?? null : null)}
-              seedRecords={party ? [party] : undefined}
-              renderOption={renderPartyOption}
-              placeholder="Tất cả đối tượng"
-              searchPlaceholder="Tìm mã / tên đối tượng…"
-              emptyText="Không thấy đối tượng."
-              allowCreate={false}
-              createForm={() => <PartyFormDialog onSaved={() => {}} />}
-              className="h-8 w-[220px] rounded-full text-xs"
-            />
-          </div>
+        {needsParty && (
+          <FilterChip label="Đối tượng:">
+            <select
+              value={party?.id ?? ""}
+              onChange={(e) => setParty(partySelect.find((p) => p.id === e.target.value) ?? null)}
+              style={{ ...inlineInput, maxWidth: 260, cursor: "pointer" }}
+            >
+              <option value="">Tất cả</option>
+              {partySelect.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.code} — {p.name}
+                </option>
+              ))}
+            </select>
+          </FilterChip>
         )}
 
         {data?.meta?.generated_at && (
-          <FilterChip
-            label="Số liệu tính đến"
-            icon={<Info />}
-            value={formatGeneratedAt(data.meta.generated_at)}
-            trailing={
-              <button
-                type="button"
-                onClick={() => void query.refetch()}
-                className="ml-0.5 rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground"
-                aria-label="Tải lại"
-              >
-                <RefreshCw className={cn("size-3.5", query.isFetching && "animate-spin")} />
-              </button>
-            }
-          />
+          <span style={{ fontSize: "11.5px", color: "var(--tk-faint)", display: "inline-flex", alignItems: "center", gap: 5 }}>
+            Số liệu tính đến {formatGeneratedAt(data.meta.generated_at)}
+            <button onClick={() => void query.refetch()} title="Tải lại" style={{ border: "none", background: "transparent", color: "var(--tk-faint)", cursor: "pointer", padding: 0, display: "grid", placeItems: "center" }}>
+              <svg className={query.isFetching ? "bc-spin" : undefined} viewBox="0 0 20 20" width={13} height={13} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d="M16 6a7 7 0 10.9 6M16 3v3.2h-3.2" /></svg>
+            </button>
+          </span>
         )}
       </div>
 
-      <StateBlock
-        state={state}
-        loadingVariant="table"
-        errorMessage={query.error instanceof Error ? query.error.message : undefined}
-        onRetry={() => void query.refetch()}
-        emptyTitle={needAccountPrompt ? "Chọn tài khoản để xem" : "Chưa có số liệu"}
-        emptyDescription={
-          needAccountPrompt
-            ? "Báo cáo này cần chọn 1 tài khoản ở thanh lọc phía trên."
-            : "Kỳ đã chọn chưa có số liệu để tổng hợp. Ghi sổ chứng từ rồi thử lại."
-        }
-      >
-        {notAvailable ? (
-          <NotAvailableBlock title={title} />
-        ) : data ? (
-          <div className="space-y-3">
-            <div id="print-area" className="overflow-x-auto rounded-lg border border-border">
-              {/* Tiêu đề chỉ hiện khi in (screen ẩn) — cho bản in đủ ngữ cảnh. */}
-              <div className="hidden px-3 pt-3 text-base font-semibold print:block">{title}</div>
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-muted/40">
-                    {data.columns.map((col, ci) => (
-                      <TableHead
-                        key={col.key}
-                        className={cn(col.align === "right" && "text-right", ci === 0 && "min-w-[220px]")}
-                      >
-                        {col.label}
-                      </TableHead>
-                    ))}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {data.rows.map((row, ri) => {
-                    const indent = typeof row._indent === "number" ? row._indent : 0;
-                    return (
-                      <TableRow key={ri} className={cn(row._bold && "bg-muted/20 font-semibold")}>
-                        {data.columns.map((col, ci) => (
-                          <TableCell
-                            key={col.key}
-                            className={cn(col.align === "right" ? "text-right" : "text-left")}
-                            style={ci === 0 && indent ? { paddingLeft: indent * 16 + 8 } : undefined}
-                          >
-                            <ReportCell value={row[col.key]} type={col.type} />
-                          </TableCell>
-                        ))}
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
+      {/* Bảng kết quả generic — #print-area: vùng duy nhất được in */}
+      <div id="print-area" style={{ marginTop: 14, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, boxShadow: "var(--tk-shadow)", overflow: "hidden" }}>
+        {/* Tiêu đề chỉ hiện khi in */}
+        <div className="tk-print-only" style={{ display: "none", padding: "12px 16px 0", fontSize: 15, fontWeight: 600 }}>{title}</div>
 
-            <SummaryFooter summary={data.summary} />
+        {show === "notavail" && (
+          <div style={{ padding: "44px 20px", textAlign: "center" }}>
+            <div style={{ width: 46, height: 46, borderRadius: 12, background: "var(--tk-locked-soft)", color: "var(--tk-locked)", display: "grid", placeItems: "center", margin: "0 auto 12px" }}>
+              <svg viewBox="0 0 20 20" width={20} height={20} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round"><path d="M10 5v5l3 2M10 2.5a7.5 7.5 0 100 15 7.5 7.5 0 000-15z" /></svg>
+            </div>
+            <div style={{ fontSize: 13.5, fontWeight: 600 }}>{title}</div>
+            <div style={{ fontSize: "12.5px", color: "var(--tk-muted)", marginTop: 4 }}>Báo cáo này sắp có trong phiên bản tới. Vui lòng dùng các báo cáo khả dụng khác.</div>
           </div>
-        ) : null}
-      </StateBlock>
+        )}
+
+        {show === "loading" && (
+          <div style={{ padding: "40px 16px", textAlign: "center", color: "var(--tk-faint)", fontSize: "12.5px" }}>
+            <span className="bc-spin" style={{ width: 14, height: 14, border: "2px solid var(--tk-border2)", borderTopColor: "var(--tk-primary)", borderRadius: 99, verticalAlign: -3, marginRight: 8 }} />
+            Đang chạy báo cáo {entry.shortCode}…
+          </div>
+        )}
+
+        {(show === "error" || show === "perm") && (
+          <div style={{ padding: "36px 16px", textAlign: "center" }}>
+            <div style={{ color: "var(--tk-danger)", fontSize: "12.5px" }}>
+              {show === "perm"
+                ? "Bạn không có quyền xem báo cáo này."
+                : query.error instanceof Error ? query.error.message : "Không chạy được báo cáo"}
+            </div>
+            {show === "error" && (
+              <button onClick={() => void query.refetch()} style={{ marginTop: 12, height: 30, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer" }}>Thử lại</button>
+            )}
+          </div>
+        )}
+
+        {show === "empty-account" && (
+          <div style={{ padding: "40px 16px", textAlign: "center", color: "var(--tk-faint)", fontSize: "12.5px" }}>
+            <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--tk-text)" }}>Chọn tài khoản để xem</div>
+            <div style={{ marginTop: 3 }}>Báo cáo này cần chọn 1 tài khoản ở thanh lọc phía trên.</div>
+          </div>
+        )}
+
+        {show === "empty" && (
+          <div style={{ padding: "40px 16px", textAlign: "center", color: "var(--tk-faint)", fontSize: "12.5px" }}>
+            <div style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--tk-text)" }}>Chưa có số liệu</div>
+            <div style={{ marginTop: 3 }}>Kỳ đã chọn chưa có số liệu để tổng hợp. Ghi sổ chứng từ rồi thử lại.</div>
+          </div>
+        )}
+
+        {show === "data" && data && (
+          <div style={{ overflow: "auto", maxHeight: "calc(100vh - 300px)" }}>
+            <table style={{ width: "100%", minWidth: 760, borderCollapse: "separate", borderSpacing: 0, fontSize: 13 }}>
+              <thead>
+                <tr>
+                  {data.columns.map((col) => (
+                    <th
+                      key={col.key}
+                      style={{
+                        position: "sticky", top: 0, zIndex: 3, padding: "7px 12px",
+                        background: "var(--tk-surface2)", borderBottom: "1px solid var(--tk-border)",
+                        textAlign: col.align === "right" ? "right" : "left",
+                        fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap",
+                      }}
+                    >
+                      {col.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {data.rows.map((row, ri) => {
+                  const indent = typeof row._indent === "number" ? row._indent : 0;
+                  const bold = !!row._bold;
+                  return (
+                    <tr key={ri} style={{ background: bold ? "var(--tk-surface2)" : "var(--tk-surface)" }}>
+                      {data.columns.map((col, ci) => {
+                        const neg = cellNeg(row[col.key], col.type);
+                        const num = isNumType(col.type) || col.type === "percent";
+                        return (
+                          <td
+                            key={col.key}
+                            style={{
+                              padding: "8px 12px",
+                              paddingLeft: ci === 0 ? 12 + indent * 16 : 12,
+                              borderBottom: "1px solid var(--tk-border)",
+                              textAlign: col.align === "right" ? "right" : "left",
+                              fontVariantNumeric: "tabular-nums",
+                              fontWeight: bold ? 600 : num ? 500 : 400,
+                              color: neg ? "var(--tk-danger)" : "var(--tk-text)",
+                              whiteSpace: "nowrap", maxWidth: 340, overflow: "hidden", textOverflow: "ellipsis",
+                            }}
+                          >
+                            {cellText(row[col.key], col.type)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Footer summary (chỉ khi có dữ liệu) */}
+        {show === "data" && (balanced !== null || summaryNumeric.length > 0) && (
+          <div style={{ borderTop: "1px solid var(--tk-border)", background: "var(--tk-surface2)", padding: "9px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
+            {balanced !== null && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: "12.5px", fontWeight: 600, color: balanced ? "var(--tk-success)" : "var(--tk-danger)" }}>
+                <span style={{ width: 7, height: 7, borderRadius: 99, background: "currentColor" }} />
+                {balanced ? "Cân đối: khớp Nợ = Có." : "Chưa cân: rà soát chứng từ / số dư đầu kỳ."}
+              </span>
+            )}
+            {summaryNumeric.length > 0 && (
+              <div style={{ display: "flex", gap: 20, flexWrap: "wrap", fontVariantNumeric: "tabular-nums", fontSize: "12.5px" }}>
+                {summaryNumeric.map(([k, v]) => (
+                  <span key={k} style={{ color: "var(--tk-muted)" }}>
+                    {summaryLabel(k)}: <b style={{ fontWeight: 600, color: v < 0 ? "var(--tk-danger)" : "var(--tk-text)" }}>{fmtNum(v)}</b>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
 
 /** Tóm tắt 1 dòng bộ lọc đã lưu (dùng ở tab "Đã lưu"). */
-export function describeFilters(f: ReportFilters): ReactNode {
+export function describeFilters(f: ReportFilters): string {
   const parts: string[] = [];
   if (f.asOf) parts.push(`Đến ${formatDateVN(f.asOf)}`);
   else if (f.from || f.to) parts.push(`${f.from ? formatDateVN(f.from) : "…"} – ${f.to ? formatDateVN(f.to) : "…"}`);

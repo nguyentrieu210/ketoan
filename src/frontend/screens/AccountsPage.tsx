@@ -1,31 +1,19 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import {
-  useReactTable,
-  getCoreRowModel,
-  getExpandedRowModel,
-  flexRender,
-  type ColumnDef,
-  type ExpandedState,
-  type RowSelectionState,
-} from "@tanstack/react-table";
-import { ChevronRight, ChevronDown, Plus, Pencil, RefreshCw, ListTree, Search } from "lucide-react";
 import { api } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
-import { useIsMobile } from "@/hooks/useIsMobile";
-import { accountTypeLabel, rootTypeTone } from "@/shared/format";
-import { cn } from "@/lib/utils";
-import { PageHeader } from "@/components/kit/PageHeader";
-import { StateBlock, type ViewState } from "@/components/kit/StateBlock";
+import { accountTypeLabel } from "@/shared/format";
 import { AccountFormDialog, type AccountLite } from "@/components/forms/AccountFormDialog";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Badge } from "@/components/ui/badge";
-import { Card } from "@/components/ui/card";
-import { Dialog } from "@/components/ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Sheet } from "@/components/ui/sheet";
+
+/* ============================================================================
+ * Hệ thống tài khoản (COA) — port 1:1 từ vn_accounting masters (design Toka,
+ * inline-style + --tk-*, base 13.5px): breadcrumb + bảng cây (số hiệu → tên → loại →
+ * cấp → trạng thái), expand theo parent_account_id. GIỮ wiring REST KeToan:
+ *   GET /accounts?include=tree&root_type&is_group&q → {items,tree}
+ *   thêm/sửa qua AccountFormDialog (Sheet phải) — POST/PUT /accounts.
+ * ========================================================================== */
 
 type AccountNode = {
   id: string;
@@ -40,9 +28,8 @@ type AccountNode = {
   currency: string;
   status: string;
   has_gl?: number;
-  children: AccountNode[];
+  children?: AccountNode[];
 };
-
 type AccountsResponse = { items: AccountNode[]; tree?: AccountNode[] };
 
 const ROOT_TYPES = [
@@ -52,42 +39,25 @@ const ROOT_TYPES = [
   { value: "Income", label: "Doanh thu" },
   { value: "Expense", label: "Chi phí" },
 ];
-
 const ALL = "__all__";
 
-/** Cây → phẳng (kèm depth) cho card list mobile. */
-function flatten(nodes: AccountNode[], depth = 0, out: Array<{ node: AccountNode; depth: number }> = []) {
+/** Cây → danh sách hiển thị (theo collapsed set; mặc định mở hết). */
+function visibleRows(nodes: AccountNode[], depth: number, collapsed: Set<string>, out: Array<{ node: AccountNode; depth: number }> = []) {
   for (const n of nodes) {
     out.push({ node: n, depth });
-    if (n.children?.length) flatten(n.children, depth + 1, out);
+    if (n.children?.length && !collapsed.has(n.id)) visibleRows(n.children, depth + 1, collapsed, out);
   }
   return out;
 }
 
-function GroupBadge({ isGroup }: { isGroup: number }) {
-  return isGroup
-    ? <Badge className="border-transparent bg-locked/15 text-locked">Nhóm</Badge>
-    : <Badge variant="secondary">Chi tiết</Badge>;
-}
-
-function GlBadge({ hasGl }: { hasGl?: number }) {
-  if (hasGl === undefined) return <span className="text-xs text-muted-foreground">—</span>;
-  return hasGl
-    ? <Badge className="border-transparent bg-success/12 text-success">Đã phát sinh</Badge>
-    : <Badge variant="outline" className="text-muted-foreground">Chưa</Badge>;
-}
-
-/** COA — Hệ thống tài khoản dạng cây (doc 44 §C.3). Read-only slice. */
 export default function AccountsPage() {
-  const isMobile = useIsMobile();
+  const nav = useNavigate();
   const currentId = useCompanyStore((s) => s.currentId);
 
   const [rootType, setRootType] = useState<string>(ALL);
   const [isGroup, setIsGroup] = useState<string>(ALL);
   const [q, setQ] = useState("");
-  const [expanded, setExpanded] = useState<ExpandedState>(true);
-  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
-  /** Form thêm/sửa tài khoản (null = đóng). */
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [form, setForm] = useState<{ mode: "create" | "edit"; account: AccountLite | null } | null>(null);
 
   const filtersActive = rootType !== ALL || isGroup !== ALL || q.trim() !== "";
@@ -105,263 +75,148 @@ export default function AccountsPage() {
   });
 
   const tree = useMemo<AccountNode[]>(() => query.data?.tree ?? query.data?.items ?? [], [query.data]);
-  const flat = useMemo(() => flatten(tree), [tree]);
+  const rows = useMemo(() => visibleRows(tree, 0, collapsed), [tree, collapsed]);
+  const totalCount = useMemo(() => {
+    const count = (nodes: AccountNode[]): number => nodes.reduce((a, n) => a + 1 + (n.children?.length ? count(n.children) : 0), 0);
+    return count(tree);
+  }, [tree]);
 
-  const columns = useMemo<ColumnDef<AccountNode>[]>(() => [
-    {
-      id: "select",
-      header: ({ table }) => (
-        <Checkbox
-          checked={table.getIsAllRowsSelected() ? true : table.getIsSomeRowsSelected() ? "indeterminate" : false}
-          onCheckedChange={(v) => table.toggleAllRowsSelected(!!v)}
-          aria-label="Chọn tất cả"
-        />
-      ),
-      cell: ({ row }) => (
-        <Checkbox
-          checked={row.getIsSelected()}
-          onCheckedChange={(v) => row.toggleSelected(!!v)}
-          aria-label="Chọn dòng"
-        />
-      ),
-      size: 36,
-      enableSorting: false,
-    },
-    {
-      id: "stt",
-      header: "STT",
-      cell: ({ row }) => <span className="tabular-nums text-muted-foreground">{row.index + 1}</span>,
-      size: 48,
-    },
-    {
-      id: "number",
-      header: "Số hiệu",
-      cell: ({ row }) => {
-        const a = row.original;
-        const canExpand = row.getCanExpand();
-        return (
-          <div className="flex items-center gap-1" style={{ paddingLeft: row.depth * 18 }}>
-            {canExpand ? (
-              <button onClick={row.getToggleExpandedHandler()} className="grid size-5 place-items-center rounded hover:bg-accent" aria-label="Mở/đóng nhánh">
-                {row.getIsExpanded() ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
-              </button>
-            ) : (
-              <span className="inline-block w-5" />
-            )}
-            <span className="font-semibold tabular-nums text-primary">{a.account_number ?? a.account_code}</span>
-          </div>
-        );
-      },
-    },
-    {
-      id: "name",
-      header: "Tên tài khoản",
-      cell: ({ row }) => <span className="truncate">{row.original.account_name}</span>,
-    },
-    {
-      id: "type",
-      header: "Loại",
-      cell: ({ row }) => {
-        const a = row.original;
-        return (
-          <Badge className={cn("font-medium", rootTypeTone(a.root_type))}>
-            {accountTypeLabel(a.account_type, a.root_type)}
-          </Badge>
-        );
-      },
-    },
-    {
-      id: "group",
-      header: "Tính chất",
-      cell: ({ row }) => <GroupBadge isGroup={row.original.is_group} />,
-      size: 100,
-    },
-    {
-      id: "gl",
-      header: "Ghi sổ",
-      cell: ({ row }) => <GlBadge hasGl={row.original.has_gl} />,
-      size: 110,
-    },
-    {
-      id: "actions",
-      header: "",
-      cell: ({ row }) => (
-        <div className="flex justify-end">
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Sửa tài khoản"
-            onClick={() => setForm({ mode: "edit", account: row.original })}
-          >
-            <Pencil className="size-4" />
-          </Button>
-        </div>
-      ),
-      size: 56,
-    },
-  ], []);
-
-  const table = useReactTable({
-    data: tree,
-    columns,
-    state: { expanded, rowSelection },
-    onExpandedChange: setExpanded,
-    onRowSelectionChange: setRowSelection,
-    getSubRows: (row) => row.children,
-    getRowId: (row) => row.id,
-    enableRowSelection: true,
-    getCoreRowModel: getCoreRowModel(),
-    getExpandedRowModel: getExpandedRowModel(),
-  });
-
-  const selectedCount = Object.keys(rowSelection).length;
-
-  function clearFilters() {
-    setRootType(ALL);
-    setIsGroup(ALL);
-    setQ("");
+  function toggle(id: string) {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
   }
+  function clearFilters() { setRootType(ALL); setIsGroup(ALL); setQ(""); }
 
-  // Trạng thái hiển thị (6 states).
-  const state: ViewState = !currentId
-    ? "loading"
-    : query.isLoading
-      ? "loading"
-      : query.isError
-        ? "error"
-        : flat.length === 0
-          ? (filtersActive ? "empty-filtered" : "empty-new")
-          : "success";
+  const th: CSSProperties = { position: "sticky", top: 0, background: "var(--tk-surface2)", padding: "7px 12px", borderBottom: "1px solid var(--tk-border)", textAlign: "left", fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap", zIndex: 1 };
+  const td: CSSProperties = { padding: "8px 12px", borderBottom: "1px solid var(--tk-border)" };
+  const sel: CSSProperties = { height: 32, border: "1px solid var(--tk-border)", borderRadius: 7, padding: "0 9px", fontSize: "12.5px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none", cursor: "pointer" };
+
+  const state: "loading" | "error" | "empty" | "data" = !currentId || query.isLoading ? "loading" : query.isError ? "error" : rows.length === 0 ? "empty" : "data";
 
   return (
-    <div className="space-y-4">
-      <PageHeader
-        title="Hệ thống tài khoản"
-        subtitle="Danh mục / Hệ thống tài khoản (COA)"
-        actions={
-          <Button onClick={() => setForm({ mode: "create", account: null })}>
-            <Plus className="size-4" /> Thêm tài khoản
-          </Button>
-        }
-      />
-
-      {/* Toolbar lọc */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-48 flex-1 sm:max-w-xs">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm số hiệu / tên tài khoản" className="pl-8" />
+    <div style={{ flex: 1, overflow: "auto" }}>
+      <div style={{ maxWidth: 1280, margin: "0 auto", padding: "18px 24px 40px", fontSize: "13.5px", color: "var(--tk-text)" }}>
+        {/* Breadcrumb + Thêm */}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+          <button onClick={() => nav("/danh-muc")} title="Quay lại Danh mục" style={{ display: "grid", placeItems: "center", width: 28, height: 28, border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", cursor: "pointer" }}>
+            <svg viewBox="0 0 20 20" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M12 4l-6 6 6 6" /></svg>
+          </button>
+          <nav style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "12.5px", color: "var(--tk-faint)" }}>
+            <span onClick={() => nav("/danh-muc")} style={{ color: "var(--tk-muted)", cursor: "pointer" }}>Danh mục</span>
+            <span>/</span>
+            <span style={{ color: "var(--tk-text)", fontWeight: 600 }}>Hệ thống tài khoản</span>
+          </nav>
+          <div style={{ flex: 1 }} />
+          <button onClick={() => setForm({ mode: "create", account: null })} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 12px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+            <svg viewBox="0 0 20 20" width={13} height={13} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M10 4.5v11M4.5 10h11" /></svg>Thêm tài khoản
+          </button>
         </div>
-        <Select value={rootType} onValueChange={setRootType}>
-          <SelectTrigger className="w-44"><SelectValue placeholder="Loại tài khoản" /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>Tất cả loại</SelectItem>
-            {ROOT_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Select value={isGroup} onValueChange={setIsGroup}>
-          <SelectTrigger className="w-40"><SelectValue placeholder="Tính chất" /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>Tất cả tính chất</SelectItem>
-            <SelectItem value="1">Tài khoản nhóm</SelectItem>
-            <SelectItem value="0">Tài khoản chi tiết</SelectItem>
-          </SelectContent>
-        </Select>
-        {filtersActive && (
-          <Button variant="ghost" size="sm" onClick={clearFilters}>Xóa lọc</Button>
-        )}
-        <Button variant="outline" size="icon" onClick={() => void query.refetch()} aria-label="Tải lại" className="ml-auto">
-          <RefreshCw className={cn("size-4", query.isFetching && "animate-spin")} />
-        </Button>
+
+        {/* Toolbar lọc */}
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 7, height: 32, padding: "0 10px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", width: 260 }}>
+            <svg viewBox="0 0 20 20" width={13} height={13} style={{ flex: "none", color: "var(--tk-faint)" }} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round"><path d="M9 14.5a5.5 5.5 0 100-11 5.5 5.5 0 000 11zM13 13l4 4" /></svg>
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm số hiệu / tên tài khoản" style={{ flex: 1, border: "none", outline: "none", background: "transparent", color: "var(--tk-text)", fontSize: "12.5px", fontFamily: "inherit", minWidth: 0 }} />
+          </div>
+          <select value={rootType} onChange={(e) => setRootType(e.target.value)} style={sel}>
+            <option value={ALL}>Tất cả loại</option>
+            {ROOT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+          </select>
+          <select value={isGroup} onChange={(e) => setIsGroup(e.target.value)} style={sel}>
+            <option value={ALL}>Tất cả tính chất</option>
+            <option value="1">Tài khoản nhóm</option>
+            <option value="0">Tài khoản chi tiết</option>
+          </select>
+          {filtersActive && <button onClick={clearFilters} style={{ height: 32, padding: "0 11px", border: "none", borderRadius: 7, background: "transparent", color: "var(--tk-muted)", fontSize: "12.5px", cursor: "pointer", fontFamily: "inherit" }}>Xóa lọc</button>}
+          <div style={{ flex: 1 }} />
+          <button onClick={() => void query.refetch()} title="Tải lại" style={{ display: "grid", placeItems: "center", width: 32, height: 32, border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", cursor: "pointer" }}>
+            <svg viewBox="0 0 20 20" width={15} height={15} className={query.isFetching ? "animate-spin" : undefined} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d="M15.5 6.5A6 6 0 106.5 15M15.5 3v3.5H12" /></svg>
+          </button>
+        </div>
+
+        {/* Bảng cây */}
+        <div style={{ background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, boxShadow: "var(--tk-shadow)", overflow: "hidden" }}>
+          <div style={{ overflow: "auto", maxHeight: "calc(100vh - 260px)", minHeight: 280 }}>
+            <table style={{ width: "100%", minWidth: 820, borderCollapse: "separate", borderSpacing: 0, fontSize: 13 }}>
+              <thead><tr>
+                <th style={{ ...th, width: 48 }}>STT</th>
+                <th style={th}>Số hiệu</th>
+                <th style={th}>Tên tài khoản</th>
+                <th style={th}>Loại</th>
+                <th style={{ ...th, width: 110 }}>Cấp</th>
+                <th style={{ ...th, width: 130 }}>Trạng thái</th>
+                <th style={{ ...th, width: 56 }} />
+              </tr></thead>
+              <tbody>
+                {state === "loading" && Array.from({ length: 6 }).map((_, i) => (
+                  <tr key={i}><td colSpan={7} style={{ padding: "11px 12px", borderBottom: "1px solid var(--tk-border)" }}><div className="tk-skel" style={{ height: 12, borderRadius: 4 }} /></td></tr>
+                ))}
+                {state === "error" && (
+                  <tr><td colSpan={7} style={{ padding: 40, textAlign: "center" }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: "var(--tk-danger)" }}>Không tải được hệ thống tài khoản</div>
+                    <button onClick={() => void query.refetch()} style={{ marginTop: 12, height: 30, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Thử lại</button>
+                  </td></tr>
+                )}
+                {state === "empty" && (
+                  <tr><td colSpan={7} style={{ padding: 44, textAlign: "center" }}>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>{filtersActive ? "Không tìm thấy tài khoản" : "Chưa có tài khoản"}</div>
+                    <div style={{ fontSize: "11.5px", color: "var(--tk-faint)", marginTop: 4 }}>{filtersActive ? "Thử đổi hoặc xóa bộ lọc." : "Seed COA theo Thông tư 99, hoặc thêm tài khoản đầu tiên."}</div>
+                    {!filtersActive && (
+                      <button onClick={() => setForm({ mode: "create", account: null })} style={{ marginTop: 12, display: "inline-flex", alignItems: "center", gap: 6, height: 32, padding: "0 12px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+                        <svg viewBox="0 0 20 20" width={13} height={13} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M10 4.5v11M4.5 10h11" /></svg>Thêm tài khoản
+                      </button>
+                    )}
+                  </td></tr>
+                )}
+                {state === "data" && rows.map(({ node, depth }, i) => {
+                  const active = node.status === "active";
+                  const hasChildren = !!node.children?.length;
+                  const isOpen = !collapsed.has(node.id);
+                  return (
+                    <tr key={node.id} className="tk-hv2" onClick={() => setForm({ mode: "edit", account: node as AccountLite })} style={{ cursor: "pointer" }}>
+                      <td style={{ ...td, color: "var(--tk-faint)", fontVariantNumeric: "tabular-nums" }}>{i + 1}</td>
+                      <td style={td}>
+                        <span style={{ display: "flex", alignItems: "center", gap: 4, paddingLeft: depth * 18 }}>
+                          {hasChildren ? (
+                            <button onClick={(e) => { e.stopPropagation(); toggle(node.id); }} title={isOpen ? "Thu gọn" : "Mở rộng"} style={{ display: "grid", placeItems: "center", width: 20, height: 20, border: "none", borderRadius: 4, background: "transparent", color: "var(--tk-muted)", cursor: "pointer", flex: "none" }}>
+                              <svg viewBox="0 0 20 20" width={14} height={14} style={{ transform: isOpen ? "rotate(90deg)" : "none", transition: "transform .12s" }} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M8 6l4 4-4 4" /></svg>
+                            </button>
+                          ) : <span style={{ display: "inline-block", width: 20, flex: "none" }} />}
+                          <span style={{ fontWeight: 600, color: "var(--tk-primary)", fontVariantNumeric: "tabular-nums", fontSize: "12.5px" }}>{node.account_number ?? node.account_code}</span>
+                        </span>
+                      </td>
+                      <td style={{ ...td, fontWeight: 500 }}>{node.account_name}</td>
+                      <td style={{ ...td, color: "var(--tk-muted)" }}>{accountTypeLabel(node.account_type, node.root_type)}</td>
+                      <td style={{ ...td, color: "var(--tk-muted)" }}>{node.is_group ? "Tổng hợp" : "Chi tiết"}</td>
+                      <td style={td}>
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 21, padding: "0 9px", borderRadius: 99, background: active ? "var(--tk-success-soft)" : "var(--tk-gray-soft)", color: active ? "var(--tk-success)" : "var(--tk-muted)", fontSize: 11, fontWeight: 600 }}>
+                          <span style={{ width: 6, height: 6, borderRadius: 99, background: "currentColor" }} />{active ? "Đang sử dụng" : "Ngừng sử dụng"}
+                        </span>
+                      </td>
+                      <td style={{ ...td, textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
+                        <button onClick={() => setForm({ mode: "edit", account: node as AccountLite })} title="Sửa tài khoản" style={{ display: "grid", placeItems: "center", width: 28, height: 28, border: "none", borderRadius: 6, background: "transparent", color: "var(--tk-muted)", cursor: "pointer" }}>
+                          <svg viewBox="0 0 20 20" width={15} height={15} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M12.5 4.5l3 3M4 16l1-3.5 8-8 3 3-8 8L4 16z" /></svg>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 10, fontSize: "11.5px", color: "var(--tk-faint)" }}>
+          <svg viewBox="0 0 20 20" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M4.5 5h11M4.5 10h11M4.5 15h7" /></svg>
+          {totalCount} tài khoản · click 1 dòng để sửa nhanh trong side-panel.
+        </div>
       </div>
 
-      {/* Dải chọn hàng loạt (placeholder read-only) */}
-      {selectedCount > 0 && (
-        <div className="flex items-center gap-3 rounded-lg border border-border bg-accent/40 px-3 py-2 text-sm">
-          <span className="font-medium">{selectedCount} đã chọn</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={selectedCount !== 1}
-            onClick={() => {
-              const id = Object.keys(rowSelection)[0];
-              const found = flat.find((f) => f.node.id === id)?.node;
-              if (found) setForm({ mode: "edit", account: found });
-            }}
-          >
-            <Pencil className="size-4" /> Sửa
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setRowSelection({})}>Bỏ chọn</Button>
-        </div>
-      )}
-
-      <StateBlock
-        state={state}
-        loadingVariant="table"
-        errorMessage={query.error instanceof Error ? query.error.message : undefined}
-        onRetry={() => void query.refetch()}
-        emptyTitle="Chưa có tài khoản"
-        emptyDescription="Công ty này chưa có hệ thống tài khoản. Seed COA theo Thông tư 99 để bắt đầu."
-        onClearFilter={clearFilters}
-      >
-        {isMobile ? (
-          <div className="space-y-2">
-            {flat.map(({ node, depth }) => (
-              <Card key={node.id} className="p-3" style={{ marginLeft: depth * 12 }}>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold tabular-nums text-primary">{node.account_number ?? node.account_code}</span>
-                      <GroupBadge isGroup={node.is_group} />
-                    </div>
-                    <div className="mt-0.5 truncate text-sm">{node.account_name}</div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Badge className={cn("font-medium", rootTypeTone(node.root_type))}>
-                      {accountTypeLabel(node.account_type, node.root_type)}
-                    </Badge>
-                    <Button variant="ghost" size="icon" className="size-8" aria-label="Sửa tài khoản" onClick={() => setForm({ mode: "edit", account: node })}>
-                      <Pencil className="size-4" />
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-            ))}
-          </div>
-        ) : (
-          <div className="overflow-x-auto rounded-lg border border-border">
-            <Table>
-              <TableHeader>
-                {table.getHeaderGroups().map((hg) => (
-                  <TableRow key={hg.id} className="bg-muted/40">
-                    {hg.headers.map((h) => (
-                      <TableHead key={h.id} style={{ width: h.getSize() }}>
-                        {h.isPlaceholder ? null : flexRender(h.column.columnDef.header, h.getContext())}
-                      </TableHead>
-                    ))}
-                  </TableRow>
-                ))}
-              </TableHeader>
-              <TableBody>
-                {table.getRowModel().rows.map((row) => (
-                  <TableRow key={row.id} data-state={row.getIsSelected() ? "selected" : undefined}>
-                    {row.getVisibleCells().map((cell) => (
-                      <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
-                    ))}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </StateBlock>
-
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <ListTree className="size-3.5" />
-        {flat.length} tài khoản · thêm / sửa tại chỗ (xóa hàng loạt ở phase sau)
-      </div>
-
-      {/* Form gốc COA (thêm/sửa) — AccountsPage làm chủ <Dialog>, AccountFormDialog trả <DialogContent>. */}
-      <Dialog open={!!form} onOpenChange={(o) => { if (!o) setForm(null); }}>
+      {/* Form gốc COA (thêm/sửa) — Sheet phải; AccountFormDialog trả <SheetContent>. */}
+      <Sheet open={!!form} onOpenChange={(o) => { if (!o) setForm(null); }}>
         {form && (
           <AccountFormDialog
             mode={form.mode}
@@ -369,7 +224,7 @@ export default function AccountsPage() {
             onSaved={() => { setForm(null); void query.refetch(); }}
           />
         )}
-      </Dialog>
+      </Sheet>
     </div>
   );
 }

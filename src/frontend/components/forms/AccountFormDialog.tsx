@@ -1,21 +1,21 @@
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Loader2, Save } from "lucide-react";
 import { api, ApiError } from "@/lib/apiClient";
-import { cn } from "@/lib/utils";
 import { LinkField } from "@/components/kit/LinkField";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
-import {
-  DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose,
-} from "@/components/ui/dialog";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SheetContent, SheetTitle, SheetDescription, SheetClose } from "@/components/ui/sheet";
+
+/* ============================================================================
+ * Form gốc Tài khoản (COA) — port 1:1 sang side panel (Sheet phải) theo design
+ * Toka masters/MasterSidePanel.vue (inline-style + --tk-*, base 13.5px). GIỮ NGUYÊN
+ * wiring REST KeToan + logic: POST /accounts · PUT /accounts/:id (chặn sửa số hiệu
+ * khi đã có GL → ACCOUNT_HAS_GL 409), TK cha = LinkField accounts is_group=1 (nested
+ * create). Trả <SheetContent>; nơi gọi (AccountsPage/LinkField) bọc <Sheet>/<Dialog>
+ * cùng primitive @radix-ui/react-dialog nên tương thích cả hai.
+ * ========================================================================== */
 
 /** Bản ghi tài khoản tối thiểu dùng cho LinkField + form (khớp accounts backend). */
 export type AccountLite = {
@@ -91,10 +91,16 @@ export type AccountFormDialogProps = {
   onSaved: (record: AccountLite) => void;
 };
 
+/* --- style tokens dùng chung (khớp MasterSidePanel.vue) --- */
+const lb: CSSProperties = { display: "block", fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", marginBottom: 5 };
+const fi: CSSProperties = { width: "100%", height: 32, border: "1px solid var(--tk-border)", borderRadius: 7, padding: "0 9px", fontSize: 13, fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none" };
+const fiNum: CSSProperties = { ...fi, fontWeight: 600, fontVariantNumeric: "tabular-nums" };
+const errStyle: CSSProperties = { fontSize: 11, color: "var(--tk-danger)", marginTop: 4 };
+const hint: CSSProperties = { fontSize: 11, color: "var(--tk-faint)", marginTop: 4, lineHeight: 1.5 };
+
 /**
- * Form gốc Tài khoản (COA) — doc 44 §C: số hiệu, tên, loại (root_type/account_type),
- * TK cha (LinkField accounts is_group=1 — nested link), is_group. POST/PUT /api/accounts.
- * Trả <DialogContent>; nơi gọi (LinkField hoặc AccountsPage) bọc <Dialog open>.
+ * Form gốc Tài khoản (COA) — side panel Sheet phải. Số hiệu, tên, loại (root_type/
+ * account_type), TK cha (LinkField accounts is_group=1 — nested link), is_group.
  */
 export function AccountFormDialog({
   mode = "create",
@@ -153,96 +159,109 @@ export function AccountFormDialog({
   }
 
   return (
-    <DialogContent className="max-w-lg">
-      <DialogHeader>
-        <DialogTitle>{mode === "edit" ? "Sửa tài khoản" : "Thêm tài khoản"}</DialogTitle>
-        <DialogDescription>Hệ thống tài khoản (COA) — số hiệu là duy nhất trong công ty.</DialogDescription>
-      </DialogHeader>
+    <SheetContent
+      side="right"
+      style={{ display: "flex", flexDirection: "column", gap: 0, padding: 0, width: 380, maxWidth: "100vw", background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "13.5px" }}
+    >
+      {/* Header */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 16px", borderBottom: "1px solid var(--tk-border)", flex: "none" }}>
+        <SheetTitle style={{ fontSize: 14, fontWeight: 600, color: "var(--tk-text)" }}>
+          {mode === "edit" ? "Sửa tài khoản" : "Thêm tài khoản"}
+        </SheetTitle>
+        <SheetDescription style={{ fontSize: "11.5px", color: "var(--tk-faint)", margin: 0 }}>Hệ thống tài khoản</SheetDescription>
+      </div>
 
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-[160px_1fr]">
-          <div className="space-y-1.5">
-            <Label htmlFor="acc-number">Số hiệu</Label>
-            <Input id="acc-number" placeholder="Vd 1111" {...register("account_number")} />
-            {errors.account_number && <p className="text-xs text-danger">{errors.account_number.message}</p>}
+      <form onSubmit={handleSubmit(onSubmit)} style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+        <div style={{ flex: 1, overflow: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", gap: 10 }}>
+            <div>
+              <label style={lb}>Số hiệu</label>
+              <input {...register("account_number")} placeholder="Vd 1111" style={fiNum} />
+              {errors.account_number && <div style={errStyle}>{errors.account_number.message}</div>}
+            </div>
+            <div>
+              <label style={lb}>Tên tài khoản</label>
+              <input {...register("account_name")} placeholder="Vd Tiền mặt tại quỹ" style={fi} />
+              {errors.account_name && <div style={errStyle}>{errors.account_name.message}</div>}
+            </div>
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="acc-name">Tên tài khoản</Label>
-            <Input id="acc-name" placeholder="Vd Tiền mặt tại quỹ" {...register("account_name")} />
-            {errors.account_name && <p className="text-xs text-danger">{errors.account_name.message}</p>}
-          </div>
-        </div>
 
-        <div className="space-y-1.5">
-          <Label>Loại tài khoản</Label>
-          <Controller
-            control={control}
-            name="root_type"
-            render={({ field }) => (
-              <Select value={field.value} onValueChange={field.onChange}>
-                <SelectTrigger><SelectValue placeholder="Chọn loại" /></SelectTrigger>
-                <SelectContent>
-                  {ROOT_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            )}
-          />
-        </div>
-
-        <div className="space-y-1.5">
-          <Label>Tài khoản cha</Label>
-          <Controller
-            control={control}
-            name="parent_account_id"
-            render={({ field }) => (
-              <LinkField<AccountLite>
-                resource="accounts"
-                value={field.value}
-                onChange={(id) => field.onChange(id || null)}
-                params={{ is_group: "1" }}
-                renderOption={renderAccountOption}
-                placeholder="— Không (tài khoản gốc) —"
-                searchPlaceholder="Tìm tài khoản tổng hợp…"
-                emptyText="Không thấy tài khoản nhóm."
-                createLabel="Tạo tài khoản nhóm"
-                createForm={(query, onCreated) => (
-                  <AccountFormDialog
-                    mode="create"
-                    defaultName={query}
-                    defaultIsGroup
-                    lockIsGroup
-                    onSaved={(rec) => onCreated(rec)}
-                  />
-                )}
-              />
-            )}
-          />
-          <p className="text-xs text-muted-foreground">Bỏ trống nếu là tài khoản cấp gốc. Chọn cha là tài khoản nhóm (tổng hợp).</p>
-        </div>
-
-        <div className={cn("flex items-center justify-between rounded-lg border border-border px-3 py-2.5", lockIsGroup && "opacity-70")}>
           <div>
-            <Label htmlFor="acc-group">Tài khoản tổng hợp (nhóm)</Label>
-            <p className="text-xs text-muted-foreground">Bật nếu là TK cha; TK chi tiết mới được hạch toán trực tiếp.</p>
+            <label style={lb}>Loại tài khoản</label>
+            <Controller
+              control={control}
+              name="root_type"
+              render={({ field }) => (
+                <select value={field.value} onChange={(e) => field.onChange(e.target.value)} style={fi}>
+                  {ROOT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                </select>
+              )}
+            />
           </div>
-          <Controller
-            control={control}
-            name="is_group"
-            render={({ field }) => (
-              <Switch id="acc-group" checked={field.value} onCheckedChange={field.onChange} disabled={lockIsGroup} />
-            )}
-          />
+
+          <div>
+            <label style={lb}>Tài khoản cha</label>
+            <Controller
+              control={control}
+              name="parent_account_id"
+              render={({ field }) => (
+                <LinkField<AccountLite>
+                  resource="accounts"
+                  value={field.value}
+                  onChange={(id) => field.onChange(id || null)}
+                  params={{ is_group: "1" }}
+                  renderOption={renderAccountOption}
+                  placeholder="— Không (tài khoản gốc) —"
+                  searchPlaceholder="Tìm tài khoản tổng hợp…"
+                  emptyText="Không thấy tài khoản nhóm."
+                  createLabel="Tạo tài khoản nhóm"
+                  createForm={(query, onCreated) => (
+                    <AccountFormDialog
+                      mode="create"
+                      defaultName={query}
+                      defaultIsGroup
+                      lockIsGroup
+                      onSaved={(rec) => onCreated(rec)}
+                    />
+                  )}
+                />
+              )}
+            />
+            <div style={hint}>Bỏ trống nếu là tài khoản cấp gốc. Chọn cha là tài khoản nhóm (tổng hợp).</div>
+          </div>
+
+          <div style={{ opacity: lockIsGroup ? 0.7 : 1 }}>
+            <Controller
+              control={control}
+              name="is_group"
+              render={({ field }) => (
+                <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: lockIsGroup ? "not-allowed" : "pointer", fontSize: "12.5px", color: "var(--tk-text)" }}>
+                  <input
+                    type="checkbox"
+                    checked={field.value}
+                    disabled={lockIsGroup}
+                    onChange={(e) => field.onChange(e.target.checked)}
+                    style={{ width: 15, height: 15, accentColor: "var(--tk-primary)", cursor: lockIsGroup ? "not-allowed" : "pointer" }}
+                  />
+                  Tài khoản tổng hợp (nhóm)
+                </label>
+              )}
+            />
+            <div style={hint}>Bật nếu là TK cha; chỉ TK chi tiết mới được hạch toán trực tiếp.</div>
+          </div>
         </div>
 
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button type="button" variant="outline">Hủy</Button>
-          </DialogClose>
-          <Button type="submit" disabled={submitting}>
-            {submitting ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Lưu
-          </Button>
-        </DialogFooter>
+        {/* Footer */}
+        <div style={{ display: "flex", gap: 8, padding: "12px 16px", borderTop: "1px solid var(--tk-border)", flex: "none" }}>
+          <div style={{ flex: 1 }} />
+          <SheetClose asChild>
+            <button type="button" style={{ height: 34, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer", fontFamily: "inherit" }}>Hủy</button>
+          </SheetClose>
+          <button type="submit" disabled={submitting} style={{ height: 34, padding: "0 20px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", opacity: submitting ? 0.6 : 1, fontFamily: "inherit" }}>
+            {submitting ? "Đang lưu…" : "Cất"}
+          </button>
+        </div>
       </form>
-    </DialogContent>
+    </SheetContent>
   );
 }

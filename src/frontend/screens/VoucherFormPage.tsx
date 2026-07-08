@@ -2,44 +2,36 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import {
-  ArrowLeft, Save, BookCheck, Lock, Loader2, Info, Send, Check, X,
-  ChevronDown, Paperclip, AlertTriangle,
-} from "lucide-react";
 import { api } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
 import { useAuthStore, can } from "@/stores/auth";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import {
   formatMoney, formatDateVN, todayIso, amountInWordsVN,
-  voucherStatusLabel, voucherStatusTone, voucherErrorMessage, voucherTypeLabel, VOUCHER_TYPE_OPTIONS,
+  voucherErrorMessage, voucherTypeLabel, VOUCHER_TYPE_OPTIONS,
 } from "@/shared/format";
 import {
   isEditable, type VoucherApproval, type VoucherDetailResponse, type VoucherHeader, type VoucherWritePayload,
 } from "@/shared/vouchers";
-import { cn } from "@/lib/utils";
-import { StateBlock, type ViewState } from "@/components/kit/StateBlock";
 import {
   JournalGrid, sumJournal, emptyLine, type JournalLine, type AccountOption,
 } from "@/components/kit/JournalGrid";
 import { PartyCombobox, type PartyRecord } from "@/components/vouchers/PartyCombobox";
 import { ApprovalTimeline } from "@/components/vouchers/ApprovalTimeline";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Switch } from "@/components/ui/switch";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import {
-  AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter,
-} from "@/components/ui/alert-dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+
+/* ============================================================================
+ * VoucherFormPage — form lập / xem chứng từ, RESTYLE 1:1 theo Toka vn_accounting
+ * (CashVoucherFormPage + cash-form/{VoucherHeaderCards,VoucherGrid,VoucherFooter,
+ * LeaveModal,QuickAddPartyModal}.vue): breadcrumb + badge trạng thái, 2 header card
+ * (đối tượng + ngày/số phiếu), lưới hạch toán, footer sticky (tổng + bằng chữ +
+ * split-button Cất). Inline-style + biến --tk-*, base 13.5px, icon SVG <path d>.
+ *
+ * GIỮ NGUYÊN wiring REST KeToan (không Frappe) + logic cân Nợ=Có / post / submit /
+ * approve / reject / leave-guard / Ctrl+S. Mô hình kế toán kép giữ nguyên.
+ * ========================================================================== */
 
 type AccountsResponse = { items: AccountOption[] };
 
-/** Thông điệp tiếng Việt cho lỗi luồng duyệt (bổ sung ngoài format.ts). */
 const APPROVAL_ERROR_MESSAGES: Record<string, string> = {
   APPROVAL_REQUIRED: "Chứng từ vượt ngưỡng — cần được duyệt trước khi ghi sổ.",
   NOT_PENDING: "Chứng từ không ở trạng thái chờ duyệt.",
@@ -57,14 +49,14 @@ function approvalErrorMessage(err: unknown, fallback: string): string {
   return voucherErrorMessage(err, fallback);
 }
 
-function StatusBadge({ status }: { status: string }) {
-  return (
-    <Badge className={cn("gap-1.5 border-transparent font-medium", voucherStatusTone(status))}>
-      <span className="size-1.5 rounded-full bg-current" aria-hidden />
-      <span className={cn(status === "cancelled" && "line-through")}>{voucherStatusLabel(status)}</span>
-    </Badge>
-  );
-}
+/** Badge trạng thái (pill chữ hoa + chấm) — vocabulary màn danh sách Toka. */
+const BADGE: Record<string, { l: string; cl: string; bg: string }> = {
+  draft: { l: "NHÁP", cl: "var(--tk-muted)", bg: "var(--tk-gray-soft)" },
+  pending_approval: { l: "CHỜ DUYỆT", cl: "var(--tk-warning)", bg: "var(--tk-warning-soft)" },
+  approved: { l: "ĐÃ DUYỆT", cl: "var(--tk-primary)", bg: "var(--tk-primary-soft)" },
+  posted: { l: "ĐÃ GHI SỔ", cl: "var(--tk-success)", bg: "var(--tk-success-soft)" },
+  cancelled: { l: "ĐÃ HỦY", cl: "var(--tk-danger)", bg: "var(--tk-danger-soft)" },
+};
 
 /** Dòng server → dòng grid (key ổn định theo id server; kèm số hiệu + đối tượng). */
 function lineFromServer(l: {
@@ -84,10 +76,67 @@ function lineFromServer(l: {
   };
 }
 
+/* -------------------- Icon SVG (path d) -------------------- */
+const IconBack = <svg viewBox="0 0 20 20" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M12 4l-6 6 6 6" /></svg>;
+const IconChevron = <svg viewBox="0 0 20 20" width={12} height={12} style={{ flex: "none" }} fill="none" stroke="var(--tk-faint)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d="M6 8l4 4 4-4" /></svg>;
+const IconLock = <svg viewBox="0 0 20 20" width={15} height={15} style={{ flex: "none" }} fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M6.5 9V6.5a3.5 3.5 0 017 0V9M5 9h10v7.5H5z" /></svg>;
+const IconInfo = <svg viewBox="0 0 20 20" width={15} height={15} style={{ flex: "none" }} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M10 9v4.5M10 6.6v.1M10 17.5a7.5 7.5 0 110-15 7.5 7.5 0 010 15" /></svg>;
+const IconWarn = <svg viewBox="0 0 20 20" width={15} height={15} style={{ flex: "none" }} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M10 7v4M10 13.8v.1M2.5 16.5L10 3l7.5 13.5z" /></svg>;
+const IconSend = <svg viewBox="0 0 20 20" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M17 3L9 11M17 3l-5 14-3-6-6-3z" /></svg>;
+const IconCheck = <svg viewBox="0 0 20 20" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d="M5 10.5l3.5 3.5 6.5-8" /></svg>;
+const IconX = <svg viewBox="0 0 20 20" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9" /></svg>;
+const IconBook = <svg viewBox="0 0 20 20" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M4 4.5A1.5 1.5 0 015.5 3H16v12H5.5A1.5 1.5 0 004 16.5zM4 16.5V4.5M8 8.5l2 2 4-4.5" /></svg>;
+const IconClip = <svg viewBox="0 0 20 20" width={18} height={18} style={{ color: "var(--tk-muted)" }} fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round"><path d="M12.5 5.5l-5.4 5.4a1.9 1.9 0 002.7 2.7l6-6a3.2 3.2 0 00-4.5-4.5l-6 6a4.5 4.5 0 006.4 6.4l5.3-5.3" /></svg>;
+
+/* -------------------- Ô nhập header (inp-focus của Vue) -------------------- */
+const LABEL: React.CSSProperties = { display: "block", fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", marginBottom: 5 };
+const FAINT: React.CSSProperties = { color: "var(--tk-faint)", fontWeight: 400 };
+const CARD: React.CSSProperties = { background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, padding: 16, boxShadow: "var(--tk-shadow)" };
+
+function TInput({
+  value, onChange, type, disabled, placeholder, weight = 400, tabular = false,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  type?: string;
+  disabled?: boolean;
+  placeholder?: string;
+  weight?: number;
+  tabular?: boolean;
+}) {
+  const [foc, setFoc] = useState(false);
+  return (
+    <input
+      type={type}
+      value={value}
+      disabled={disabled}
+      placeholder={placeholder}
+      onChange={(e) => onChange(e.target.value)}
+      onFocus={() => setFoc(true)}
+      onBlur={() => setFoc(false)}
+      style={{
+        width: "100%", height: 32, borderRadius: 7, padding: "0 9px",
+        border: `1px solid ${foc ? "var(--tk-primary)" : "var(--tk-border)"}`,
+        boxShadow: foc ? "0 0 0 3px var(--tk-primary-ring)" : "none",
+        background: "var(--tk-surface)", color: "var(--tk-text)",
+        fontSize: 13, fontWeight: weight, fontFamily: "inherit", outline: "none",
+        fontVariantNumeric: tabular ? "tabular-nums" : "normal", opacity: disabled ? 0.7 : 1,
+      }}
+    />
+  );
+}
+
+/** Ô readonly (nền surface2 — tự điền / hiển thị). */
+function ReadonlyBox({ children }: { children: React.ReactNode }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", height: 32, border: "1px solid var(--tk-border)", borderRadius: 7, padding: "0 9px", background: "var(--tk-surface2)", fontSize: 13, color: "var(--tk-text)" }}>
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{children}</span>
+    </div>
+  );
+}
+
 /**
- * Form lập / xem chứng từ (doc 44 §D.5–D.9): topbar + 2 header card (đối tượng +
- * ngày/số phiếu) + JournalGrid Nợ/Có (đối tượng theo tiền tố TK) + footer tổng /
- * bằng chữ / split-button Cất. Chỉ sửa khi còn nháp; timeline duyệt đa cấp.
+ * Form lập / xem chứng từ (doc 44 §D.5–D.9). Chỉ sửa khi còn nháp; timeline duyệt đa cấp.
  */
 export default function VoucherFormPage() {
   const { id } = useParams();
@@ -136,6 +185,8 @@ export default function VoucherFormPage() {
   const [rejectReason, setRejectReason] = useState("");
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [leaveTarget, setLeaveTarget] = useState<string>("/chung-tu");
+  /** Dropdown nổi đang mở: loại chứng từ / menu Cất. */
+  const [menu, setMenu] = useState<null | "type" | "save">(null);
 
   // ---- Tài khoản chọn được (is_group=0, active) cho picker ----
   const accountsQuery = useQuery({
@@ -239,7 +290,7 @@ export default function VoucherFormPage() {
   const serverWords = detailQuery.data?.item.amount_in_words ?? null;
   const amountWords = status === "posted" && serverWords ? serverWords : amountInWordsVN(sums.totalDebit);
 
-  // ---- Đánh dấu dirty cho từng input (xấp xỉ RHF isDirty) ----
+  // ---- Đánh dấu dirty cho từng input ----
   const markDirty = () => setDirty(true);
   const handleLinesChange = (next: JournalLine[]) => { setLines(next); markDirty(); };
   function handleTypeChange(next: string) {
@@ -316,6 +367,7 @@ export default function VoucherFormPage() {
 
   /** Split-button Cất: Cất (ở lại) · Cất và Thêm · Cất và Đóng (doc 44 §D.8). */
   async function onSaveAnd(variant: "stay" | "add" | "close") {
+    setMenu(null);
     const newId = await doSave();
     if (!newId) return;
     if (variant === "close") { navigate("/chung-tu"); return; }
@@ -420,7 +472,7 @@ export default function VoucherFormPage() {
   }
 
   // ---- Trạng thái tải (khi sửa) ----
-  const loadState: ViewState | null = id
+  const loadState: "loading" | "error" | null = id
     ? detailQuery.isLoading && hydratedId !== id
       ? "loading"
       : detailQuery.isError
@@ -430,12 +482,11 @@ export default function VoucherFormPage() {
 
   const busy = saving || posting || submitting || approving || rejecting;
 
-  // Nút hành động theo trạng thái (state machine: draft→pending→approved→posted).
   const isDraft = status === "draft";
   const isPending = status === "pending_approval";
   const isApproved = status === "approved";
-  const showApproveActions = isPending && canApprove;   // Duyệt / Từ chối
-  const showPostApproved = isApproved && canPost;       // Ghi sổ khi đã duyệt
+  const showApproveActions = isPending && canApprove;
+  const showPostApproved = isApproved && canPost;
   const showBackOnly = !isDraft && !showApproveActions && !showPostApproved;
 
   // ---- Rời trang khi còn thay đổi chưa lưu (doc 44 §D.5) ----
@@ -473,313 +524,326 @@ export default function VoucherFormPage() {
 
   // Loại đối tượng gợi ý theo loại phiếu (Phiếu thu→KH, Phiếu chi→NCC).
   const headerPartyType = voucherType === "RV" ? "customer" : voucherType === "PV" ? "supplier" : undefined;
+  const badge = BADGE[status] ?? BADGE.draft;
 
-  const header = (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex items-center gap-3">
-        <Button variant="outline" size="icon" onClick={() => requestLeave("/chung-tu")} aria-label="Quay lại danh sách">
-          <ArrowLeft className="size-4" />
-        </Button>
-        <div>
-          <div className="flex items-center gap-1 text-xs text-muted-foreground">
-            <span>Chứng từ</span>
-            <span>/</span>
-            <span>{voucherTypeLabel(voucherType)}</span>
-            <span>/</span>
-            <span className="text-foreground">{voucherNo ?? "Mới"}</span>
-          </div>
-          <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
-            {voucherNo ?? (isNew ? "Chứng từ mới" : "(nháp)")}
-            {status === "posted" && <Lock className="size-4 text-locked" />}
-          </h1>
-        </div>
-      </div>
-      <StatusBadge status={status} />
-    </div>
-  );
+  /* -------------------- styles nút -------------------- */
+  const btnPrimary: React.CSSProperties = { display: "flex", alignItems: "center", gap: 7, height: 36, padding: "0 16px", border: "none", borderRadius: 8, background: "var(--tk-primary)", color: "#fff", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" };
+  const btnOutline: React.CSSProperties = { display: "flex", alignItems: "center", gap: 7, height: 36, padding: "0 16px", border: "1px solid var(--tk-border)", borderRadius: 8, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" };
+  const dis = (b: boolean): React.CSSProperties => (b ? { opacity: 0.55, cursor: "not-allowed" } : {});
 
   return (
-    <div className="space-y-4 pb-44 lg:pb-28">
-      {header}
-
-      {/* Banner khóa sổ (khóa mềm — tím locked) */}
-      {isLocked && (
-        <div className="flex items-start gap-2 rounded-lg border border-locked/30 bg-locked/10 px-3 py-2 text-sm text-locked">
-          <Lock className="mt-0.5 size-4 shrink-0" />
-          <span>Chứng từ đã khóa sổ — kỳ kế toán đã đóng/khóa đến ngày này, chỉ có thể xem.</span>
-        </div>
-      )}
-
-      {/* Banner readonly theo trạng thái */}
-      {readonly && !isLocked && (
-        <div className={cn(
-          "flex items-start gap-2 rounded-lg border px-3 py-2 text-sm",
-          status === "posted" ? "border-success/30 bg-success/10 text-success"
-            : status === "cancelled" ? "border-danger/30 bg-danger/10 text-danger"
-              : "border-warning/30 bg-warning/10 text-warning",
-        )}>
-          <Info className="mt-0.5 size-4 shrink-0" />
-          <span>
-            {status === "posted" && "Chứng từ đã ghi sổ — chỉ xem. Muốn sửa hãy hủy (sinh bút toán đảo) rồi lập lại."}
-            {status === "cancelled" && "Chứng từ đã hủy — chỉ xem."}
-            {status === "pending_approval" && "Chứng từ đang chờ duyệt — chỉ xem. Người duyệt đúng cấp có thể Duyệt hoặc Từ chối."}
-            {status === "approved" && "Chứng từ đã duyệt đủ cấp — chỉ xem, có thể ghi sổ."}
+    <div
+      onClick={() => setMenu(null)}
+      style={{ fontSize: "13.5px", color: "var(--tk-text)", paddingBottom: 116 }}
+    >
+      <div style={{ maxWidth: 1280, margin: "0 auto" }}>
+        {/* ---- Top bar: back + breadcrumb + badge ---- */}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", paddingBottom: 14, borderBottom: "1px solid var(--tk-border)" }}>
+          <button
+            title="Quay lại danh sách"
+            onClick={() => requestLeave("/chung-tu")}
+            style={{ display: "grid", placeItems: "center", width: 28, height: 28, flex: "none", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", cursor: "pointer" }}
+          >{IconBack}</button>
+          <nav style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "12.5px", color: "var(--tk-faint)" }}>
+            <span style={{ color: "var(--tk-muted)", cursor: "pointer" }} onClick={() => requestLeave("/chung-tu")}>Chứng từ</span><span>/</span>
+            <span style={{ color: "var(--tk-muted)" }}>{voucherTypeLabel(voucherType)}</span><span>/</span>
+            <span style={{ color: "var(--tk-text)", fontWeight: 600 }}>{voucherNo ?? (isNew ? "Mới" : "(nháp)")}</span>
+          </nav>
+          <div style={{ flex: 1 }} />
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 24, padding: "0 10px", borderRadius: 99, background: badge.bg, color: badge.cl, fontSize: 11, fontWeight: 700, letterSpacing: ".05em" }}>
+            <span style={{ width: 6, height: 6, borderRadius: 99, background: "currentColor" }} />{badge.l}
           </span>
         </div>
-      )}
 
-      {loadState ? (
-        <StateBlock
-          state={loadState}
-          loadingVariant="table"
-          errorMessage={detailQuery.error instanceof Error ? detailQuery.error.message : undefined}
-          onRetry={() => void detailQuery.refetch()}
-        />
-      ) : (
-        <div className={cn("space-y-4", isLocked && "pointer-events-none select-none opacity-55")}>
-          {/* Timeline các cấp duyệt (doc 44 §D.5) */}
-          <ApprovalTimeline approvals={approvals} />
-
-          {/* Header 2 card (doc 44 §D.6) */}
-          <div className="grid gap-3 lg:grid-cols-[1fr_320px]">
-            <Card className="space-y-3 p-4">
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium">Loại chứng từ</label>
-                <Select value={voucherType} onValueChange={handleTypeChange} disabled={readonly}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {VOUCHER_TYPE_OPTIONS.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium">Mã đối tượng</label>
-                <PartyCombobox
-                  value={partyId}
-                  onChange={(pid, rec) => { setPartyId(pid); setPickedParty(rec ?? null); markDirty(); }}
-                  partyType={headerPartyType}
-                  disabled={readonly}
-                  placeholder="Chọn khách hàng / nhà cung cấp"
-                />
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <label className="text-sm font-medium text-muted-foreground">Tên đối tượng</label>
-                  <div className="flex h-9 items-center rounded-md border border-input bg-muted/40 px-3 text-sm">
-                    <span className="truncate">{partyRecord?.name ?? "—"}</span>
-                  </div>
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-sm font-medium text-muted-foreground">Địa chỉ</label>
-                  <div className="flex h-9 items-center rounded-md border border-input bg-muted/40 px-3 text-sm">
-                    <span className="truncate">{partyRecord?.address ?? "—"}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium">Lý do / Diễn giải</label>
-                <Textarea
-                  value={description}
-                  onChange={(e) => { setDescription(e.target.value); markDirty(); }}
-                  disabled={readonly}
-                  placeholder="Nội dung / lý do chứng từ…"
-                  rows={2}
-                />
-              </div>
-            </Card>
-
-            <Card className="space-y-3 p-4">
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium">Ngày hạch toán</label>
-                <Input type="date" value={voucherDate} onChange={(e) => { setVoucherDate(e.target.value); markDirty(); }} disabled={readonly} />
-                {readonly && <p className="text-xs text-muted-foreground">{formatDateVN(voucherDate)}</p>}
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium">Ngày chứng từ</label>
-                <Input type="date" value={documentDate} onChange={(e) => { setDocumentDate(e.target.value); markDirty(); }} disabled={readonly} />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium">Số phiếu</label>
-                <div className="flex h-9 items-center rounded-md border border-input bg-muted/40 px-3 text-sm">
-                  <span className="tabular-nums font-medium">{voucherNo ?? "Sẽ cấp khi ghi sổ"}</span>
-                </div>
-              </div>
-            </Card>
+        {/* ---- Banner khóa sổ (tím) ---- */}
+        {isLocked && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 14, padding: "9px 12px", background: "var(--tk-locked-soft)", border: "1px solid var(--tk-locked-soft)", borderRadius: 8, color: "var(--tk-locked)" }}>
+            {IconLock}
+            <span style={{ fontSize: "12.5px", fontWeight: 500 }}>Chứng từ đã khóa sổ — kỳ kế toán đã đóng/khóa đến ngày này, chỉ có thể xem.</span>
           </div>
+        )}
 
-          {/* Lưới hạch toán Nợ/Có (doc 44 §D.7) */}
-          <Card className="space-y-3 p-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base font-semibold">Hạch toán</h2>
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-2">
-                  <Switch id="show-acc" checked={showAccountName} onCheckedChange={setShowAccountName} />
-                  <label htmlFor="show-acc" className="text-xs text-muted-foreground">Hiển thị tài khoản</label>
+        {/* ---- Banner readonly theo trạng thái ---- */}
+        {readonly && !isLocked && (() => {
+          const tone = status === "posted" ? { cl: "var(--tk-success)", bg: "var(--tk-success-soft)" }
+            : status === "cancelled" ? { cl: "var(--tk-danger)", bg: "var(--tk-danger-soft)" }
+              : { cl: "var(--tk-warning)", bg: "var(--tk-warning-soft)" };
+          return (
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginTop: 14, padding: "9px 12px", background: tone.bg, border: `1px solid ${tone.bg}`, borderRadius: 8, color: tone.cl }}>
+              <span style={{ marginTop: 1 }}>{IconInfo}</span>
+              <span style={{ fontSize: "12.5px" }}>
+                {status === "posted" && "Chứng từ đã ghi sổ — chỉ xem. Muốn sửa hãy hủy (sinh bút toán đảo) rồi lập lại."}
+                {status === "cancelled" && "Chứng từ đã hủy — chỉ xem."}
+                {status === "pending_approval" && "Chứng từ đang chờ duyệt — chỉ xem. Người duyệt đúng cấp có thể Duyệt hoặc Từ chối."}
+                {status === "approved" && "Chứng từ đã duyệt đủ cấp — chỉ xem, có thể ghi sổ."}
+              </span>
+            </div>
+          );
+        })()}
+
+        {/* ---- Nội dung ---- */}
+        {loadState === "loading" ? (
+          <div className="tk-skel" style={{ marginTop: 16, height: 360, borderRadius: 10 }} />
+        ) : loadState === "error" ? (
+          <div style={{ marginTop: 16, display: "flex", flexDirection: "column", alignItems: "center", gap: 10, padding: "48px 20px", border: "1px dashed var(--tk-border2)", borderRadius: 12, textAlign: "center" }}>
+            <svg viewBox="0 0 20 20" width={28} height={28} fill="none" stroke="var(--tk-danger)" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round"><path d="M10 7v4M10 13.8v.1M2.5 16.5L10 3l7.5 13.5z" /></svg>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Không tải được chứng từ</div>
+            <button onClick={() => void detailQuery.refetch()} style={{ height: 32, padding: "0 16px", border: "none", borderRadius: 8, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer" }}>Thử lại</button>
+          </div>
+        ) : (
+          <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 14, pointerEvents: isLocked ? "none" : "auto", opacity: isLocked ? 0.55 : 1 }}>
+            {/* Timeline các cấp duyệt */}
+            <ApprovalTimeline approvals={approvals} />
+
+            {/* ---- 2 header card ---- */}
+            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 300px", gap: 14, alignItems: "start" }}>
+              {/* Card đối tượng */}
+              <div style={CARD}>
+                <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "200px 1fr", gap: 12 }}>
+                  {/* Loại chứng từ */}
+                  <div style={{ position: "relative" }}>
+                    <label style={LABEL}>Loại chứng từ <span style={FAINT}>— tự sinh định khoản</span></label>
+                    <button
+                      disabled={readonly}
+                      onClick={(e) => { e.stopPropagation(); setMenu(menu === "type" ? null : "type"); }}
+                      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, width: "100%", height: 32, padding: "0 9px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: 13, fontFamily: "inherit", cursor: readonly ? "default" : "pointer", textAlign: "left", opacity: readonly ? 0.7 : 1 }}
+                    >
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{voucherTypeLabel(voucherType)}</span>{IconChevron}
+                    </button>
+                    {menu === "type" && !readonly && (
+                      <div onClick={(e) => e.stopPropagation()} style={{ position: "absolute", top: 60, left: 0, width: 240, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, boxShadow: "var(--tk-shadow-lg)", padding: 5, zIndex: 80 }}>
+                        {VOUCHER_TYPE_OPTIONS.map((t) => (
+                          <button key={t.value} onClick={() => { handleTypeChange(t.value); setMenu(null); }} style={{ display: "block", width: "100%", padding: "7px 10px", border: "none", borderRadius: 6, background: voucherType === t.value ? "var(--tk-primary-soft)" : "transparent", cursor: "pointer", fontSize: "12.5px", color: "var(--tk-text)", textAlign: "left", fontWeight: voucherType === t.value ? 600 : 400, fontFamily: "inherit" }}>{t.label}</button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {/* Mã đối tượng */}
+                  <div>
+                    <label style={LABEL}>Mã đối tượng</label>
+                    <PartyCombobox
+                      value={partyId}
+                      onChange={(pid, rec) => { setPartyId(pid); setPickedParty(rec ?? null); markDirty(); }}
+                      partyType={headerPartyType}
+                      disabled={readonly}
+                      placeholder="Chọn khách hàng / nhà cung cấp (F9 thêm nhanh)"
+                    />
+                  </div>
                 </div>
-                <span className="hidden text-xs text-muted-foreground sm:inline">Mỗi dòng chỉ ghi Nợ hoặc Có</span>
+
+                <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: 12, marginTop: 12 }}>
+                  <div>
+                    <label style={LABEL}>Tên đối tượng <span style={FAINT}>— tự điền</span></label>
+                    <ReadonlyBox>{partyRecord?.name ?? "—"}</ReadonlyBox>
+                  </div>
+                  <div>
+                    <label style={LABEL}>Địa chỉ <span style={FAINT}>— tự điền</span></label>
+                    <ReadonlyBox>{partyRecord?.address ?? "—"}</ReadonlyBox>
+                  </div>
+                </div>
+
+                <div style={{ marginTop: 12 }}>
+                  <label style={LABEL}>Lý do / Diễn giải</label>
+                  <textarea
+                    value={description}
+                    disabled={readonly}
+                    onChange={(e) => { setDescription(e.target.value); markDirty(); }}
+                    placeholder="Nội dung / lý do chứng từ…"
+                    rows={2}
+                    style={{ width: "100%", border: "1px solid var(--tk-border)", borderRadius: 7, padding: "8px 9px", fontSize: 13, fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none", resize: "vertical", opacity: readonly ? 0.7 : 1 }}
+                  />
+                </div>
+              </div>
+
+              {/* Card ngày / số phiếu */}
+              <div style={CARD}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  <div>
+                    <label style={LABEL}>Ngày hạch toán</label>
+                    {readonly ? <ReadonlyBox>{formatDateVN(voucherDate)}</ReadonlyBox>
+                      : <TInput type="date" value={voucherDate} onChange={(v) => { setVoucherDate(v); markDirty(); }} tabular />}
+                  </div>
+                  <div>
+                    <label style={LABEL}>Ngày chứng từ</label>
+                    {readonly ? <ReadonlyBox>{formatDateVN(documentDate)}</ReadonlyBox>
+                      : <TInput type="date" value={documentDate} onChange={(v) => { setDocumentDate(v); markDirty(); }} tabular />}
+                  </div>
+                </div>
+                <div style={{ marginTop: 12 }}>
+                  <label style={LABEL}>Số phiếu <span style={FAINT}>— tự sinh khi ghi sổ</span></label>
+                  <ReadonlyBox><span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{voucherNo ?? "Sẽ cấp khi ghi sổ"}</span></ReadonlyBox>
+                </div>
               </div>
             </div>
-            <JournalGrid
-              lines={lines}
-              onChange={handleLinesChange}
-              accounts={accounts}
-              accountsLoading={accountsQuery.isLoading}
-              disabled={readonly}
-              mobile={isMobile}
-              showAccountName={showAccountName}
-            />
 
-            {/* Cảnh báo kiểm tra dòng (khi đang soạn) */}
-            {!readonly && lineIssues.length > 0 && (
-              <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                <span>{lineIssues.join(" ")}</span>
+            {/* ---- Lưới hạch toán ---- */}
+            <div style={{ background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, boxShadow: "var(--tk-shadow)", overflow: "visible" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "11px 16px", borderBottom: "1px solid var(--tk-border)" }}>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>Hạch toán</span>
+                <button
+                  onClick={() => setShowAccountName((v) => !v)}
+                  style={{ display: "flex", alignItems: "center", gap: 7, border: "none", background: "transparent", cursor: "pointer", padding: 0, fontFamily: "inherit" }}
+                >
+                  <span style={{ width: 30, height: 17, borderRadius: 99, background: showAccountName ? "var(--tk-primary)" : "var(--tk-border2)", position: "relative", transition: "background .15s", flex: "none" }}>
+                    <span style={{ position: "absolute", top: 2, left: showAccountName ? 15 : 2, width: 13, height: 13, borderRadius: 99, background: "#fff", boxShadow: "0 1px 2px rgba(0,0,0,.25)", transition: "left .15s" }} />
+                  </span>
+                  <span style={{ fontSize: 12, color: "var(--tk-muted)" }}>Hiển thị tài khoản</span>
+                </button>
+                <div style={{ flex: 1 }} />
+                <span className="hidden sm:inline" style={{ fontSize: "11.5px", color: "var(--tk-faint)" }}>Mỗi dòng chỉ ghi Nợ hoặc Có · đối tượng tự gắn theo TK 131/331/141/334</span>
               </div>
-            )}
-          </Card>
-
-          {/* Đính kèm — dựng khung, disable trung thực (chưa có endpoint) */}
-          <Card className="p-4">
-            <div className="flex flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-border bg-muted/30 px-4 py-6 text-center opacity-75">
-              <Paperclip className="size-5 text-muted-foreground" />
-              <p className="text-sm font-medium">Đính kèm — sắp có</p>
-              <p className="text-xs text-muted-foreground">Kéo-thả tệp chứng từ gốc (tính năng đang phát triển).</p>
+              <div style={{ padding: 12 }}>
+                <JournalGrid
+                  lines={lines}
+                  onChange={handleLinesChange}
+                  accounts={accounts}
+                  accountsLoading={accountsQuery.isLoading}
+                  disabled={readonly}
+                  mobile={isMobile}
+                  showAccountName={showAccountName}
+                />
+                {!readonly && lineIssues.length > 0 && (
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginTop: 10, padding: "9px 12px", background: "var(--tk-warning-soft)", border: "1px solid var(--tk-warning-soft)", borderRadius: 8, color: "var(--tk-warning)" }}>
+                    <span style={{ marginTop: 1 }}>{IconWarn}</span>
+                    <span style={{ fontSize: "12.5px" }}>{lineIssues.join(" ")}</span>
+                  </div>
+                )}
+              </div>
             </div>
-          </Card>
-        </div>
-      )}
 
-      {/* Footer sticky: tổng tiền / bằng chữ / hành động (doc 44 §D.8) */}
+            {/* ---- Đính kèm — khung honest (chưa có endpoint) ---- */}
+            <div style={CARD}>
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, padding: "20px 16px", border: "1.5px dashed var(--tk-border2)", borderRadius: 9, background: "var(--tk-surface2)", textAlign: "center", opacity: 0.85 }}>
+                {IconClip}
+                <div style={{ fontSize: "12.5px", fontWeight: 600 }}>Đính kèm — sắp có</div>
+                <div style={{ fontSize: "11.5px", color: "var(--tk-faint)" }}>Kéo-thả tệp chứng từ gốc (tính năng đang phát triển).</div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ---- Footer sticky: tổng / bằng chữ / hành động ---- */}
       {!loadState && (
-        <div className="fixed inset-x-0 bottom-16 z-20 border-t border-border bg-surface/95 px-4 py-3 backdrop-blur lg:bottom-0 lg:left-64">
-          <div className="mx-auto flex max-w-6xl flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                <span className="text-sm text-muted-foreground">Tổng tiền</span>
-                <span className="text-2xl font-semibold tabular-nums">{formatMoney(sums.totalDebit)}</span>
-                <span className={cn("text-sm font-medium", sums.balanced ? "text-success" : "text-danger")}>
+        <div
+          className="fixed inset-x-0 bottom-16 z-30 lg:bottom-0 lg:left-64"
+          style={{ background: "var(--tk-surface)", borderTop: "1px solid var(--tk-border)", boxShadow: "0 -4px 16px -8px rgba(16,24,40,.12)" }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ maxWidth: 1280, margin: "0 auto", padding: "12px 24px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 18, flexWrap: "wrap" }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12, color: "var(--tk-muted)" }}>Tổng tiền</span>
+                <span style={{ fontSize: 24, fontWeight: 600, fontVariantNumeric: "tabular-nums", letterSpacing: "-.02em" }}>{formatMoney(sums.totalDebit)}</span>
+                <span style={{ fontSize: "12.5px", fontWeight: 600, color: sums.balanced ? "var(--tk-success)" : "var(--tk-danger)" }}>
                   {sums.balanced ? "Cân ✓" : `Lệch ${formatMoney(Math.abs(sums.diff))}`}
                 </span>
               </div>
-              <p className="truncate text-xs italic text-muted-foreground">Bằng chữ: {amountWords}</p>
+              <div style={{ fontSize: "11.5px", color: "var(--tk-faint)", marginTop: 2, maxWidth: 560, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Bằng chữ: <i>{amountWords}</i></div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
               {isDraft && (
                 <>
-                  <Button variant="outline" disabled={busy} onClick={() => requestLeave("/chung-tu")}>Hủy</Button>
+                  <button disabled={busy} onClick={() => requestLeave("/chung-tu")} style={{ ...btnOutline, ...dis(busy) }}>Hủy</button>
 
-                  {/* Split-button Cất (Ctrl+S) ▾ */}
-                  <div className="inline-flex">
-                    <Button
-                      className="rounded-r-none"
+                  {/* Split-button Cất ▾ */}
+                  <div style={{ position: "relative", display: "flex" }}>
+                    <button
+                      title="Cất (Ctrl+S)"
                       disabled={busy || !canSave || isLocked}
                       onClick={() => void onSaveAnd("stay")}
-                      title="Cất (Ctrl+S)"
+                      style={{ display: "flex", alignItems: "center", gap: 7, height: 36, padding: "0 16px", border: "none", borderRadius: "8px 0 0 8px", background: "var(--tk-primary)", color: "#fff", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", ...dis(busy || !canSave || isLocked) }}
                     >
-                      {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Cất
-                      <span className="ml-1 hidden text-xs opacity-70 sm:inline">Ctrl+S</span>
-                    </Button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button className="rounded-l-none border-l border-primary-foreground/25 px-2" disabled={busy || !canSave || isLocked} aria-label="Tùy chọn cất">
-                          <ChevronDown className="size-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onClick={() => void onSaveAnd("stay")}>Cất</DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => void onSaveAnd("add")}>Cất và Thêm</DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => void onSaveAnd("close")}>Cất và Đóng</DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                      {saving ? "Đang cất…" : "Cất"}
+                      <kbd style={{ fontFamily: "inherit", fontSize: 10, fontWeight: 600, padding: "1px 5px", border: "1px solid rgba(255,255,255,.4)", borderRadius: 4 }}>Ctrl+S</kbd>
+                    </button>
+                    <button
+                      aria-label="Tùy chọn cất"
+                      disabled={busy || !canSave || isLocked}
+                      onClick={(e) => { e.stopPropagation(); setMenu(menu === "save" ? null : "save"); }}
+                      style={{ display: "grid", placeItems: "center", width: 28, height: 36, border: "none", borderLeft: "1px solid rgba(255,255,255,.28)", borderRadius: "0 8px 8px 0", background: "var(--tk-primary)", color: "#fff", cursor: "pointer", ...dis(busy || !canSave || isLocked) }}
+                    >
+                      <svg viewBox="0 0 20 20" width={13} height={13} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d="M6 8l4 4 4-4" /></svg>
+                    </button>
+                    {menu === "save" && (
+                      <div onClick={(e) => e.stopPropagation()} style={{ position: "absolute", bottom: 44, right: 0, width: 190, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, boxShadow: "var(--tk-shadow-lg)", padding: 5, zIndex: 90 }}>
+                        {[{ k: "stay", l: "Cất" }, { k: "add", l: "Cất và Thêm" }, { k: "close", l: "Cất và Đóng" }].map((o) => (
+                          <button key={o.k} onClick={() => void onSaveAnd(o.k as "stay" | "add" | "close")} style={{ display: "block", width: "100%", padding: "8px 10px", border: "none", borderRadius: 6, background: "transparent", cursor: "pointer", fontSize: "12.5px", color: "var(--tk-text)", textAlign: "left", fontWeight: 500, fontFamily: "inherit" }}>{o.l}</button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {canSubmit && (
-                    <Button variant="secondary" disabled={busy || isLocked} onClick={() => void onSubmit()}>
-                      {submitting ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />} Gửi duyệt
-                    </Button>
+                    <button disabled={busy || isLocked} onClick={() => void onSubmit()} style={{ ...btnOutline, color: "var(--tk-text)", ...dis(busy || isLocked) }}>
+                      {IconSend}{submitting ? "Đang gửi…" : "Gửi duyệt"}
+                    </button>
                   )}
-                  <Button disabled={busy || !canPostNow || !canPost || isLocked} onClick={() => void onPost()}>
-                    {posting ? <Loader2 className="size-4 animate-spin" /> : <BookCheck className="size-4" />} Ghi sổ
-                  </Button>
+                  <button disabled={busy || !canPostNow || !canPost || isLocked} onClick={() => void onPost()} style={{ ...btnPrimary, ...dis(busy || !canPostNow || !canPost || isLocked) }}>
+                    {IconBook}{posting ? "Đang ghi sổ…" : "Ghi sổ"}
+                  </button>
                 </>
               )}
               {showApproveActions && (
                 <>
-                  <Button variant="outline" className="text-danger" disabled={busy} onClick={() => setRejectOpen(true)}>
-                    <X className="size-4" /> Từ chối
-                  </Button>
-                  <Button disabled={busy} onClick={() => void onApprove()}>
-                    {approving ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />} Duyệt
-                  </Button>
+                  <button disabled={busy} onClick={() => setRejectOpen(true)} style={{ ...btnOutline, color: "var(--tk-danger)", borderColor: "var(--tk-border)", ...dis(busy) }}>
+                    {IconX} Từ chối
+                  </button>
+                  <button disabled={busy} onClick={() => void onApprove()} style={{ ...btnPrimary, ...dis(busy) }}>
+                    {IconCheck}{approving ? "Đang duyệt…" : "Duyệt"}
+                  </button>
                 </>
               )}
               {showPostApproved && (
-                <Button disabled={busy || !canPostNow || !canPost || isLocked} onClick={() => void onPost()}>
-                  {posting ? <Loader2 className="size-4 animate-spin" /> : <BookCheck className="size-4" />} Ghi sổ
-                </Button>
+                <button disabled={busy || !canPostNow || !canPost || isLocked} onClick={() => void onPost()} style={{ ...btnPrimary, ...dis(busy || !canPostNow || !canPost || isLocked) }}>
+                  {IconBook}{posting ? "Đang ghi sổ…" : "Ghi sổ"}
+                </button>
               )}
               {showBackOnly && (
-                <Button variant="outline" onClick={() => navigate("/chung-tu")}>Về danh sách</Button>
+                <button onClick={() => navigate("/chung-tu")} style={btnOutline}>Về danh sách</button>
               )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Dialog từ chối duyệt (trả về nháp) */}
-      <Dialog open={rejectOpen} onOpenChange={(o) => { if (!o) { setRejectOpen(false); setRejectReason(""); } }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Từ chối chứng từ {voucherNo ?? "(nháp)"}</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-2">
-            <p className="text-sm text-muted-foreground">
-              Từ chối sẽ trả chứng từ về trạng thái nháp để chỉnh sửa. Vui lòng nhập lý do.
-            </p>
-            <Textarea
+      {/* ---- Dialog từ chối duyệt ---- */}
+      {rejectOpen && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 130, background: "rgba(16,24,40,.5)", display: "grid", placeItems: "center" }} onClick={() => { setRejectOpen(false); setRejectReason(""); }}>
+          <div style={{ width: 420, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 13, boxShadow: "var(--tk-shadow-lg)", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontSize: "14.5px", fontWeight: 600 }}>Từ chối chứng từ {voucherNo ?? "(nháp)"}</div>
+            <div style={{ fontSize: "12.5px", color: "var(--tk-muted)", lineHeight: 1.55, marginTop: 5 }}>Từ chối sẽ trả chứng từ về trạng thái nháp để chỉnh sửa. Vui lòng nhập lý do.</div>
+            <textarea
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
               placeholder="Lý do từ chối…"
               rows={3}
               autoFocus
+              style={{ width: "100%", marginTop: 12, border: "1px solid var(--tk-border)", borderRadius: 8, padding: 9, fontSize: 13, fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none", resize: "vertical" }}
             />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+              <button onClick={() => { setRejectOpen(false); setRejectReason(""); }} style={{ height: 34, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer", fontFamily: "inherit" }}>Đóng</button>
+              <button disabled={!rejectReason.trim() || rejecting} onClick={() => void onReject()} style={{ height: 34, padding: "0 16px", border: "none", borderRadius: 7, background: "var(--tk-danger)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit", ...dis(!rejectReason.trim() || rejecting) }}>{rejecting ? "Đang từ chối…" : "Xác nhận từ chối"}</button>
+            </div>
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => { setRejectOpen(false); setRejectReason(""); }}>Đóng</Button>
-            <Button variant="destructive" disabled={!rejectReason.trim() || rejecting} onClick={() => void onReject()}>
-              {rejecting ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />} Xác nhận từ chối
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        </div>
+      )}
 
-      {/* Cảnh báo rời trang khi còn thay đổi chưa lưu (doc 44 §D.5) */}
-      <AlertDialog open={leaveOpen} onOpenChange={setLeaveOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Rời trang khi chưa lưu?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Chứng từ có thay đổi chưa được cất. Bạn muốn cất lại trước khi rời đi hay bỏ các thay đổi?
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <Button variant="outline" onClick={() => setLeaveOpen(false)}>Tiếp tục sửa</Button>
-            <Button variant="ghost" className="text-danger hover:text-danger" onClick={() => { setLeaveOpen(false); setDirty(false); navigate(leaveTarget); }}>
-              Bỏ thay đổi
-            </Button>
-            <Button
-              disabled={saving}
-              onClick={async () => { const savedNewId = await doSave(); setLeaveOpen(false); if (savedNewId) navigate(leaveTarget); }}
-            >
-              {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Cất rồi rời
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* ---- Dialog rời trang khi chưa lưu ---- */}
+      {leaveOpen && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 130, background: "rgba(16,24,40,.5)", display: "grid", placeItems: "center" }} onClick={() => setLeaveOpen(false)}>
+          <div style={{ width: 420, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 13, boxShadow: "var(--tk-shadow-lg)", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontSize: "14.5px", fontWeight: 600 }}>Rời trang khi chưa lưu?</div>
+            <div style={{ fontSize: "12.5px", color: "var(--tk-muted)", lineHeight: 1.55, marginTop: 5 }}>Chứng từ có thay đổi chưa được cất. Bạn muốn cất lại trước khi rời đi hay bỏ các thay đổi?</div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
+              <button onClick={() => setLeaveOpen(false)} style={{ height: 34, padding: "0 13px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer", fontFamily: "inherit" }}>Tiếp tục sửa</button>
+              <button onClick={() => { setLeaveOpen(false); setDirty(false); navigate(leaveTarget); }} style={{ height: 34, padding: "0 13px", border: "1px solid var(--tk-danger)", borderRadius: 7, background: "transparent", color: "var(--tk-danger)", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Bỏ thay đổi</button>
+              <button disabled={saving} onClick={async () => { const savedNewId = await doSave(); setLeaveOpen(false); if (savedNewId) navigate(leaveTarget); }} style={{ height: 34, padding: "0 14px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit", ...dis(saving) }}>{saving ? "Đang cất…" : "Cất rồi rời"}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
