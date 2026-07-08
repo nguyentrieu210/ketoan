@@ -28,10 +28,29 @@ const HUB_GROUPS: Array<{ name: string; items: string[] }> = [
 ];
 
 // Danh mục có màn hình thật trong KeToan (điều hướng + đếm thật).
+// Đợt 2 (Đơn vị tính, Khoản mục chi phí, Tài khoản ngân hàng, Loại tiền) cần sửa schema
+// module cũ (Kho/Giá thành/Ngân hàng/Công ty) — chưa làm, vẫn "đang xây".
 const ROUTED: Record<string, string> = {
   "Hệ thống tài khoản": "/danh-muc/tai-khoan",
   "Khách hàng": "/danh-muc/doi-tuong?type=customer",
   "Nhà cung cấp": "/danh-muc/doi-tuong?type=supplier",
+  "Nhân viên": "/danh-muc/doi-tuong?type=employee",
+  "Nhóm khách hàng": "/danh-muc/nhom-khach-hang",
+  "Nhóm nhà cung cấp": "/danh-muc/nhom-nha-cung-cap",
+  "Hàng hóa, dịch vụ": "/kho",
+  "Nhóm vật tư hàng hóa": "/danh-muc/nhom-vat-tu",
+  "Kho": "/danh-muc/kho",
+  "Đối tượng tập hợp chi phí": "/danh-muc/doi-tuong-chi-phi",
+  "Công trình, dự án": "/danh-muc/cong-trinh",
+  "Loại công trình": "/danh-muc/loai-cong-trinh",
+  "Ngân hàng": "/danh-muc/ngan-hang",
+  "Phòng ban": "/danh-muc/phong-ban",
+  "Loại tài sản cố định": "/danh-muc/loai-tai-san-co-dinh",
+  "Loại công cụ dụng cụ": "/danh-muc/loai-cong-cu-dung-cu",
+  "Điều khoản thanh toán": "/danh-muc/dieu-khoan-thanh-toan",
+  "Mã thống kê": "/danh-muc/ma-thong-ke",
+  "Mục thu / chi": "/danh-muc/muc-thu-chi",
+  "Hợp đồng": "/danh-muc/hop-dong",
 };
 
 const TOTAL_ITEMS = HUB_GROUPS.reduce((a, g) => a + g.items.length, 0);
@@ -169,7 +188,7 @@ export default function DanhMucHubPage() {
         </div>
 
         <p style={{ fontSize: "11.5px", color: "var(--tk-faint)", marginTop: 12 }}>
-          Các danh mục còn lại (kho, khoản mục chi phí, phòng ban…) sẽ được bổ sung ở phase sau.
+          Còn 4 danh mục cần sửa schema module cũ (Đơn vị tính, Khoản mục chi phí, Tài khoản ngân hàng, Loại tiền) — làm ở đợt sau.
         </p>
       </div>
     </div>

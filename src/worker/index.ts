@@ -29,6 +29,11 @@ import { payrollRoutes } from "./routes/payroll";
 import { costingRoutes } from "./routes/costing";
 import { budgetRoutes } from "./routes/budget";
 import { analysisRoutes } from "./routes/analysis";
+import {
+  partyGroupRoutes, itemGroupRoutes, warehouseRoutes, costCenterRoutes, projectTypeRoutes, projectRoutes,
+  bankRoutes, departmentRoutes, assetCategoryRoutes, paymentTermRoutes, statisticsCodeRoutes,
+  cashflowCategoryRoutes, contractRoutes,
+} from "./routes/lookups";
 
 const app = new Hono<AppEnv>();
 
@@ -76,6 +81,19 @@ app.route("/api/payroll", payrollRoutes);
 app.route("/api/costing", costingRoutes);
 app.route("/api/budget", budgetRoutes);
 app.route("/api/analysis", analysisRoutes);
+app.route("/api/party-groups", partyGroupRoutes);
+app.route("/api/item-groups", itemGroupRoutes);
+app.route("/api/warehouses", warehouseRoutes);
+app.route("/api/cost-centers", costCenterRoutes);
+app.route("/api/project-types", projectTypeRoutes);
+app.route("/api/projects", projectRoutes);
+app.route("/api/banks", bankRoutes);
+app.route("/api/departments", departmentRoutes);
+app.route("/api/asset-categories", assetCategoryRoutes);
+app.route("/api/payment-terms", paymentTermRoutes);
+app.route("/api/statistics-codes", statisticsCodeRoutes);
+app.route("/api/cashflow-categories", cashflowCategoryRoutes);
+app.route("/api/contracts", contractRoutes);
 app.route("/api/reports", reportRoutes);
 app.route("/api/financial-statements", financialStatementsRoutes);
 app.route("/api/dashboard", dashboardRoutes);

@@ -1,0 +1,74 @@
+import { z } from "zod";
+import { createLookupRoutes } from "../lib/simpleLookup";
+
+/* ============================================================================
+ * Mount 13 danh mục đơn giản qua factory (xem simpleLookup.ts). Mỗi router độc
+ * lập theo path riêng /api/<path> — khớp convention REST-per-resource của app,
+ * chỉ dùng chung LOGIC (không chung URL) để giữ nhất quán với các module khác.
+ * ========================================================================== */
+
+export const partyGroupRoutes = createLookupRoutes({
+  table: "party_groups",
+  idPrefix: "pgr",
+  extra: [{ key: "group_type", create: z.enum(["customer", "supplier"]) }],
+  extraFilters: [{ key: "group_type", zod: z.enum(["customer", "supplier"]) }],
+});
+
+export const itemGroupRoutes = createLookupRoutes({ table: "item_groups", idPrefix: "igr" });
+
+export const warehouseRoutes = createLookupRoutes({
+  table: "warehouses",
+  idPrefix: "whs",
+  extra: [{ key: "address", create: z.string().trim().max(500).nullable().optional() }],
+});
+
+export const costCenterRoutes = createLookupRoutes({ table: "cost_centers", idPrefix: "ccn" });
+
+export const projectTypeRoutes = createLookupRoutes({ table: "project_types", idPrefix: "pjt" });
+
+export const projectRoutes = createLookupRoutes({
+  table: "projects",
+  idPrefix: "prj",
+  extra: [
+    { key: "project_type_id", create: z.string().nullable().optional() },
+    { key: "start_date", create: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional() },
+    { key: "end_date", create: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional() },
+  ],
+});
+
+export const bankRoutes = createLookupRoutes({ table: "banks", idPrefix: "bnk" });
+
+export const departmentRoutes = createLookupRoutes({ table: "departments", idPrefix: "dpt" });
+
+export const assetCategoryRoutes = createLookupRoutes({
+  table: "asset_categories",
+  idPrefix: "act",
+  extra: [{ key: "category_type", create: z.enum(["fixed_asset", "tool"]) }],
+  extraFilters: [{ key: "category_type", zod: z.enum(["fixed_asset", "tool"]) }],
+});
+
+export const paymentTermRoutes = createLookupRoutes({
+  table: "payment_terms",
+  idPrefix: "pmt",
+  extra: [{ key: "net_days", create: z.coerce.number().int().min(0).max(3650).optional().default(0) }],
+});
+
+export const statisticsCodeRoutes = createLookupRoutes({ table: "statistics_codes", idPrefix: "stc" });
+
+export const cashflowCategoryRoutes = createLookupRoutes({
+  table: "cashflow_categories",
+  idPrefix: "cfc",
+  extra: [{ key: "direction", create: z.enum(["in", "out"]) }],
+  extraFilters: [{ key: "direction", zod: z.enum(["in", "out"]) }],
+});
+
+export const contractRoutes = createLookupRoutes({
+  table: "contracts",
+  idPrefix: "ctr",
+  extra: [
+    { key: "party_id", create: z.string().nullable().optional() },
+    { key: "amount", create: z.coerce.number().int().min(0).optional().default(0) },
+    { key: "start_date", create: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional() },
+    { key: "end_date", create: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional() },
+  ],
+});

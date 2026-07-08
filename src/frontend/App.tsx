@@ -33,6 +33,13 @@ import GiaThanhPage from "@/screens/GiaThanhPage";
 import QuanLyHoaDonPage from "@/screens/QuanLyHoaDonPage";
 import NganSachPage from "@/screens/NganSachPage";
 import PhanTichPage from "@/screens/PhanTichPage";
+import ProjectsPage from "@/screens/ProjectsPage";
+import ContractsPage from "@/screens/ContractsPage";
+import {
+  CustomerGroupsPage, SupplierGroupsPage, ItemGroupsPage, WarehousesPage, CostCentersPage,
+  ProjectTypesPage, BanksPage, DepartmentsPage, FixedAssetCategoriesPage, ToolCategoriesPage,
+  PaymentTermsPage, StatisticsCodesPage, CashflowCategoriesPage,
+} from "@/screens/danhMucLookupScreens";
 
 export default function App() {
   const { user, ready } = useCurrentUser();
@@ -54,6 +61,21 @@ export default function App() {
         <Route path="/danh-muc" element={<DanhMucHubPage />} />
         <Route path="/danh-muc/tai-khoan" element={<AccountsPage />} />
         <Route path="/danh-muc/doi-tuong" element={<PartiesPage />} />
+        <Route path="/danh-muc/nhom-khach-hang" element={<CustomerGroupsPage />} />
+        <Route path="/danh-muc/nhom-nha-cung-cap" element={<SupplierGroupsPage />} />
+        <Route path="/danh-muc/nhom-vat-tu" element={<ItemGroupsPage />} />
+        <Route path="/danh-muc/kho" element={<WarehousesPage />} />
+        <Route path="/danh-muc/doi-tuong-chi-phi" element={<CostCentersPage />} />
+        <Route path="/danh-muc/loai-cong-trinh" element={<ProjectTypesPage />} />
+        <Route path="/danh-muc/cong-trinh" element={<ProjectsPage />} />
+        <Route path="/danh-muc/ngan-hang" element={<BanksPage />} />
+        <Route path="/danh-muc/phong-ban" element={<DepartmentsPage />} />
+        <Route path="/danh-muc/loai-tai-san-co-dinh" element={<FixedAssetCategoriesPage />} />
+        <Route path="/danh-muc/loai-cong-cu-dung-cu" element={<ToolCategoriesPage />} />
+        <Route path="/danh-muc/dieu-khoan-thanh-toan" element={<PaymentTermsPage />} />
+        <Route path="/danh-muc/ma-thong-ke" element={<StatisticsCodesPage />} />
+        <Route path="/danh-muc/muc-thu-chi" element={<CashflowCategoriesPage />} />
+        <Route path="/danh-muc/hop-dong" element={<ContractsPage />} />
         <Route path="/chung-tu" element={<VouchersPage />} />
         <Route path="/chung-tu/moi" element={<VoucherFormPage />} />
         <Route path="/chung-tu/:id" element={<VoucherFormPage />} />
