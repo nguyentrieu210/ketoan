@@ -87,6 +87,12 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ADVANCE_NOT_OUTSTANDING: "Phiếu tạm ứng đã tất toán hoặc đã hủy.",
   ADVANCE_OVER_SETTLE: "Số quyết toán vượt quá số dư tạm ứng còn lại.",
   ADVANCE_ACCOUNT_NOT_FOUND: "Chưa có tài khoản 141 (tạm ứng).",
+  // --- Bảng lương (payroll) ---
+  PAYROLL_NOT_FOUND: "Không tìm thấy kỳ lương.",
+  PAYROLL_NOT_DRAFT: "Kỳ lương đã ghi sổ, không thể sửa.",
+  PAYROLL_ALREADY_POSTED: "Kỳ lương đã ghi sổ (hoặc đã hủy).",
+  PAYROLL_EMPTY: "Bảng lương chưa có dòng nào.",
+  PAYROLL_ACCOUNT_NOT_FOUND: "Chưa có tài khoản 642/334 để hạch toán lương.",
   // --- Kết chuyển lãi lỗ (period allocation) ---
   TARGET_ACCOUNT_NOT_FOUND: "Không tìm thấy tài khoản kết chuyển (911/4212) để hạch toán.",
   PERIOD_ALREADY_ALLOCATED: "Kỳ này đã kết chuyển lãi lỗ (đã có chứng từ PA ghi sổ).",

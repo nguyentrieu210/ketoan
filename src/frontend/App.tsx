@@ -28,6 +28,7 @@ import PrepaidPage from "@/screens/PrepaidPage";
 import AssetsPage from "@/screens/AssetsPage";
 import KhoPage from "@/screens/KhoPage";
 import TamUngPage from "@/screens/TamUngPage";
+import PayrollPage from "@/screens/PayrollPage";
 
 export default function App() {
   const { user, ready } = useCurrentUser();
@@ -63,6 +64,7 @@ export default function App() {
         <Route path="/tai-san-co-dinh" element={<AssetsPage />} />
         <Route path="/kho" element={<KhoPage />} />
         <Route path="/tam-ung" element={<TamUngPage />} />
+        <Route path="/tien-luong" element={<PayrollPage />} />
         <Route path="/ket-chuyen" element={<AllocationPage />} />
         <Route path="/ky-ke-toan" element={<PeriodsPage />} />
         <Route path="/so-du-ban-dau" element={<OpeningBalancePage />} />
