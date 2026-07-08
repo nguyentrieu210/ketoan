@@ -30,6 +30,9 @@ import KhoPage from "@/screens/KhoPage";
 import TamUngPage from "@/screens/TamUngPage";
 import PayrollPage from "@/screens/PayrollPage";
 import GiaThanhPage from "@/screens/GiaThanhPage";
+import QuanLyHoaDonPage from "@/screens/QuanLyHoaDonPage";
+import NganSachPage from "@/screens/NganSachPage";
+import PhanTichPage from "@/screens/PhanTichPage";
 
 export default function App() {
   const { user, ready } = useCurrentUser();
@@ -56,6 +59,7 @@ export default function App() {
         <Route path="/chung-tu/:id" element={<VoucherFormPage />} />
         <Route path="/ban-hang" element={<InvoicesPage direction="sales" />} />
         <Route path="/mua-hang" element={<InvoicesPage direction="purchase" />} />
+        <Route path="/hoa-don" element={<QuanLyHoaDonPage />} />
         <Route path="/hoa-don/moi" element={<InvoiceFormPage />} />
         <Route path="/hoa-don/:id" element={<InvoiceFormPage />} />
         <Route path="/thue" element={<ThuePage />} />
@@ -67,6 +71,8 @@ export default function App() {
         <Route path="/tam-ung" element={<TamUngPage />} />
         <Route path="/tien-luong" element={<PayrollPage />} />
         <Route path="/gia-thanh" element={<GiaThanhPage />} />
+        <Route path="/ngan-sach" element={<NganSachPage />} />
+        <Route path="/phan-tich-tai-chinh" element={<PhanTichPage />} />
         <Route path="/ket-chuyen" element={<AllocationPage />} />
         <Route path="/ky-ke-toan" element={<PeriodsPage />} />
         <Route path="/so-du-ban-dau" element={<OpeningBalancePage />} />

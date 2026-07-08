@@ -27,6 +27,8 @@ import { inventoryRoutes } from "./routes/inventory";
 import { advanceRoutes } from "./routes/advances";
 import { payrollRoutes } from "./routes/payroll";
 import { costingRoutes } from "./routes/costing";
+import { budgetRoutes } from "./routes/budget";
+import { analysisRoutes } from "./routes/analysis";
 
 const app = new Hono<AppEnv>();
 
@@ -72,6 +74,8 @@ app.route("/api/inventory", inventoryRoutes);
 app.route("/api/advances", advanceRoutes);
 app.route("/api/payroll", payrollRoutes);
 app.route("/api/costing", costingRoutes);
+app.route("/api/budget", budgetRoutes);
+app.route("/api/analysis", analysisRoutes);
 app.route("/api/reports", reportRoutes);
 app.route("/api/financial-statements", financialStatementsRoutes);
 app.route("/api/dashboard", dashboardRoutes);
