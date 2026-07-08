@@ -1,7 +1,8 @@
 import { useNavigate } from "react-router-dom";
-import { ReceiptText, FilePlus2, ArrowRightLeft, Lock, Scale, ListTree } from "lucide-react";
+import { ReceiptText, FilePlus2, ArrowRightLeft, Lock, Scale, ListTree, Building2 } from "lucide-react";
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { visibleNav } from "./nav";
+import { NavIcon } from "./NavIcon";
 
 /** Bỏ dấu tiếng Việt để cmdk tìm được cả khi gõ không dấu (doc 44 §A.4). */
 function deburr(s: string): string {
@@ -27,8 +28,7 @@ export function CommandPalette({ open, onOpenChange, roles }: { open: boolean; o
                 navigate(it.to);
               }}
             >
-              <it.icon className="size-4" /> {it.label}
-              {it.soon && <span className="ml-auto text-xs text-muted-foreground">đang xây</span>}
+              <NavIcon d={it.d} size={16} /> {it.label}
             </CommandItem>
           ))}
         </CommandGroup>
@@ -57,6 +57,9 @@ export function CommandPalette({ open, onOpenChange, roles }: { open: boolean; o
         <CommandGroup heading="Hành động">
           <CommandItem value="Danh muc tai khoan COA he thong tai khoan" onSelect={() => { onOpenChange(false); navigate("/danh-muc/tai-khoan"); }}>
             <ListTree className="size-4" /> Mở Hệ thống tài khoản (COA)
+          </CommandItem>
+          <CommandItem value="quan ly cong ty phap nhan companies" onSelect={() => { onOpenChange(false); navigate("/cong-ty"); }}>
+            <Building2 className="size-4" /> Quản lý công ty
           </CommandItem>
         </CommandGroup>
       </CommandList>

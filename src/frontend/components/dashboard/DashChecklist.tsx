@@ -1,71 +1,54 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import { CheckCircle2, Circle, ListChecks, PartyPopper } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useState } from "react";
 import type { ChecklistResp } from "./shared";
 
-/* ============================================================================
- * DashChecklist — nút nổi góc phải-dưới "Thiết lập ban đầu · done/total" mở
- * Popover: Progress + danh sách bước tick (doc 44 §B.1 DashChecklist).
- * ========================================================================== */
-export function DashChecklist({ query }: { query: UseQueryResult<ChecklistResp> }) {
-  const data = query.data;
-  const done = data?.done ?? 0;
-  const total = data?.total ?? 0;
-  const allDone = total > 0 && done >= total;
-  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+/* DashChecklist — checklist thiết lập ban đầu nổi góc phải-dưới, port 1:1 từ DashChecklist.vue.
+   Nhận ChecklistResp KeToan ({items:[{key,label,done}], done, total}); ẩn vĩnh viễn qua localStorage. */
+const HIDE_KEY = "kt_checklist_hidden";
+
+export function DashChecklist({ data }: { data: ChecklistResp | null | undefined }) {
+  const [open, setOpen] = useState(false);
+  const [hidden, setHidden] = useState<boolean>(() => {
+    try { return localStorage.getItem(HIDE_KEY) === "1"; } catch { return false; }
+  });
+
+  if (hidden || !data) return null;
+  const done = data.done ?? 0;
+  const total = data.total ?? 0;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+
+  function hide() {
+    setHidden(true);
+    setOpen(false);
+    try { localStorage.setItem(HIDE_KEY, "1"); } catch { /* ignore */ }
+  }
 
   return (
-    <div className="fixed bottom-5 right-5 z-40 print:hidden">
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button
-            variant={allDone ? "outline" : "default"}
-            size="sm"
-            className="shadow-lg"
-            aria-label="Thiết lập ban đầu"
-          >
-            {allDone ? <PartyPopper className="size-4 text-success" /> : <ListChecks className="size-4" />}
-            <span className="hidden sm:inline">Thiết lập ban đầu</span>
-            <span className="ml-1 rounded-full bg-background/25 px-1.5 py-0.5 text-xs font-semibold tabular-nums">
-              {done}/{total || "…"}
-            </span>
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent align="end" side="top" sideOffset={8} className="w-80">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-sm font-semibold">Thiết lập ban đầu</div>
-            <span className="text-xs tabular-nums text-muted-foreground">{done}/{total} bước</span>
+    <div className="tk-noprint" style={{ position: "fixed", right: 22, bottom: 22, zIndex: 40 }}>
+      {open ? (
+        <div style={{ width: 290, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 12, boxShadow: "var(--tk-shadow-lg)", padding: "14px 15px" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>Thiết lập ban đầu · {done}/{total}</span>
+            <button type="button" className="tk-cl-toggle" onClick={() => setOpen(false)}>▾</button>
           </div>
-          <Progress value={pct} className="mt-2" />
-
-          {query.isError ? (
-            <p className="mt-3 text-xs text-danger">Không tải được tiến độ thiết lập.</p>
-          ) : (
-            <ul className="mt-3 space-y-2">
-              {(data?.items ?? []).map((it) => (
-                <li key={it.key} className="flex items-start gap-2 text-sm">
-                  {it.done ? (
-                    <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" />
-                  ) : (
-                    <Circle className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                  )}
-                  <span className={cn(it.done ? "text-muted-foreground line-through" : "font-medium")}>{it.label}</span>
-                </li>
-              ))}
-              {query.isPending && <li className="text-xs text-muted-foreground">Đang tải…</li>}
-            </ul>
-          )}
-
-          {allDone && (
-            <p className="mt-3 rounded-md bg-success/10 px-2.5 py-1.5 text-xs font-medium text-success">
-              Đã hoàn tất thiết lập ban đầu. Sẵn sàng hạch toán!
-            </p>
-          )}
-        </PopoverContent>
-      </Popover>
+          <div style={{ height: 4, background: "var(--tk-surface2)", borderRadius: 99, margin: "9px 0 11px", overflow: "hidden" }}>
+            <div style={{ width: pct + "%", height: "100%", background: "var(--tk-success)", borderRadius: 99 }} />
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+            {data.items.map((c) => (
+              <div key={c.key} style={{ display: "flex", alignItems: "center", gap: 9, fontSize: "12.5px" }}>
+                <span style={{ width: 16, height: 16, borderRadius: 99, flex: "none", display: "grid", placeItems: "center", fontSize: 9, fontWeight: 700, background: c.done ? "var(--tk-success)" : "transparent", color: "#fff", border: "1px solid " + (c.done ? "var(--tk-success)" : "var(--tk-border2)") }}>{c.done ? "✓" : ""}</span>
+                <span style={{ color: c.done ? "var(--tk-faint)" : "var(--tk-text)", textDecoration: c.done ? "line-through" : "none" }}>{c.label}</span>
+              </div>
+            ))}
+          </div>
+          <button type="button" className="tk-cl-hide" onClick={hide}>Đóng và không hiện lại</button>
+        </div>
+      ) : (
+        <button type="button" className="tk-cl-pill" onClick={() => setOpen(true)}>
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="var(--tk-success)" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M10 17.5a7.5 7.5 0 110-15M14 5l-4.5 7L7 9.5" /></svg>
+          <span>Thiết lập ban đầu · {done}/{total}</span>
+        </button>
+      )}
     </div>
   );
 }

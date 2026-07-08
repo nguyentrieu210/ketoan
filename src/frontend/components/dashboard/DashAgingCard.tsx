@@ -1,79 +1,38 @@
-import type { ReactNode } from "react";
-import { cn } from "@/lib/utils";
-import { Card } from "@/components/ui/card";
-import { formatMoney } from "@/shared/format";
-import { AGING_COLORS, type AgingBucket } from "./shared";
+/* DashAgingCard — aging nợ (phải thu / phải trả) thanh phân đoạn, port 1:1 từ DashAgingCard.vue. */
+export type AgingSeg = { label: string; val: string; pct: string; w: number; cl: string };
+export type AgingView = { title: string; total: string; isEmpty: boolean; segs: AgingSeg[] };
 
-/* ============================================================================
- * DashAgingCard — tuổi nợ công nợ (AR 131 / AP 331): tổng + thanh phân đoạn theo
- * 4 bucket tuổi nợ + chú giải từng bucket (số tiền + %). Mới → xanh, cũ → đỏ.
- * ========================================================================== */
-export function DashAgingCard({
-  title,
-  buckets,
-  icon,
-  tone,
-  hint,
-}: {
-  title: string;
-  buckets: AgingBucket[];
-  icon: ReactNode;
-  tone: "primary" | "warning";
-  hint?: string;
-}) {
-  const total = buckets.reduce((s, b) => s + b.amount, 0);
-  const chip = tone === "primary" ? "bg-primary/12 text-primary" : "bg-warning/15 text-warning";
-
+export function DashAgingCard({ ag, asOf }: { ag: AgingView; asOf: string }) {
   return (
-    <Card className="flex flex-col p-5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium text-muted-foreground">{title}</span>
-        <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg [&_svg]:size-5", chip)} aria-hidden>
-          {icon}
-        </span>
+    <div style={{ flex: 1, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, padding: "15px 16px", boxShadow: "var(--tk-shadow)" }}>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between" }}>
+        <span style={{ fontSize: "13.5px", fontWeight: 600 }}>{ag.title}</span>
+        <span style={{ fontSize: 11, color: "var(--tk-faint)" }}>{asOf} ↻</span>
       </div>
-
-      <div className="mt-2 text-2xl font-semibold tracking-tight tabular-nums">
-        {formatMoney(total)} <span className="text-base font-normal text-muted-foreground">₫</span>
-      </div>
-
-      {total <= 0 ? (
-        <div className="mt-3 inline-flex w-fit items-center gap-1.5 rounded-full bg-success/12 px-2.5 py-1 text-xs font-medium text-success">
-          Không có công nợ tồn đọng theo tuổi nợ
+      <div style={{ fontSize: 19, fontWeight: 600, fontVariantNumeric: "tabular-nums", letterSpacing: "-.01em", marginTop: 6 }}>{ag.total}</div>
+      {ag.isEmpty ? (
+        <div style={{ display: "grid", placeItems: "center", padding: "18px 0 10px" }}>
+          <span style={{ fontSize: 12, color: "var(--tk-muted)" }}>Không có công nợ tồn đọng — toàn bộ hóa đơn đã tất toán.</span>
         </div>
       ) : (
         <>
-          {/* Thanh phân đoạn theo bucket tuổi nợ */}
-          <div className="mt-3 flex h-2.5 w-full overflow-hidden rounded-full bg-muted">
-            {buckets.map((b, i) =>
-              b.amount > 0 ? (
-                <div
-                  key={b.label}
-                  style={{ width: `${(b.amount / total) * 100}%`, background: AGING_COLORS[i] }}
-                  title={`${b.label}: ${formatMoney(b.amount)} ₫`}
-                />
-              ) : null,
-            )}
+          <div style={{ display: "flex", height: 8, borderRadius: 99, overflow: "hidden", marginTop: 9, gap: 2 }}>
+            {ag.segs.map((sg, i) => (
+              <div key={i} style={{ width: sg.w + "%", background: sg.cl }} title={sg.label} />
+            ))}
           </div>
-
-          {/* Chú giải bucket */}
-          <ul className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
-            {buckets.map((b, i) => {
-              const pct = total > 0 ? Math.round((b.amount / total) * 100) : 0;
-              return (
-                <li key={b.label} className="flex items-center gap-2 text-xs">
-                  <span className="size-2.5 shrink-0 rounded-sm" style={{ background: AGING_COLORS[i] }} aria-hidden />
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{b.label}</span>
-                  <span className="shrink-0 tabular-nums font-medium">{formatMoney(b.amount)}</span>
-                  <span className="w-8 shrink-0 text-right tabular-nums text-muted-foreground">{pct}%</span>
-                </li>
-              );
-            })}
-          </ul>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 10 }}>
+            {ag.segs.map((sg, i) => (
+              <div key={i} style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12 }}>
+                <span style={{ width: 7, height: 7, borderRadius: 2, flex: "none", background: sg.cl }} />
+                <span style={{ color: "var(--tk-muted)", flex: 1 }}>{sg.label}</span>
+                <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 500 }}>{sg.val}</span>
+                <span style={{ color: "var(--tk-faint)", fontVariantNumeric: "tabular-nums", width: 34, textAlign: "right" }}>{sg.pct}</span>
+              </div>
+            ))}
+          </div>
         </>
       )}
-
-      {hint && <p className="mt-3 text-[11px] leading-snug text-muted-foreground">{hint}</p>}
-    </Card>
+    </div>
   );
 }

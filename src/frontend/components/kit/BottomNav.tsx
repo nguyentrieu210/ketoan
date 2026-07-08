@@ -3,6 +3,7 @@ import { NavLink, useNavigate } from "react-router-dom";
 import { LayoutDashboard, LayoutGrid, Plus, BarChart3 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { visibleNav } from "./nav";
+import { NavIcon } from "./NavIcon";
 
 /** BottomNav mobile (rule AppWeb): Tổng quan · Danh sách(sheet) · FAB 56px · Báo cáo. */
 export function BottomNav({ roles, onCommand }: { roles: string[]; onCommand: () => void }) {
@@ -27,7 +28,7 @@ export function BottomNav({ roles, onCommand }: { roles: string[]; onCommand: ()
                   onClick={() => { setListOpen(false); navigate(it.to); }}
                   className="flex min-h-12 flex-col items-center gap-1 rounded-lg p-2 text-center hover:bg-accent/50"
                 >
-                  <it.icon className="size-5 text-primary" />
+                  <NavIcon d={it.d} size={20} className="text-primary" />
                   <span className="line-clamp-2 text-[11px] leading-tight">{it.label}</span>
                 </button>
               ))}

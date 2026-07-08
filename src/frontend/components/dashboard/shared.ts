@@ -5,11 +5,22 @@
  * ========================================================================== */
 
 /* ---- Hợp đồng dữ liệu (khớp response worker/routes/dashboard.ts) ---------- */
+/** 1 KPI: giá trị as-of + biến động tháng/tháng + spark 12 điểm số dư. */
+export type KpiTrend = { value: number; delta_pct: number | null; spark: number[] };
+
 export type KpisResp = {
-  draft_count: number;
-  period_turnover: number;
-  profit_estimate: number;
-  closing_date: string | null;
+  cash: KpiTrend;
+  receivable: KpiTrend;
+  payable: KpiTrend;
+  inventory: KpiTrend;
+  meta: {
+    customers_owing: number;
+    suppliers_owing: number;
+    item_count: number;
+    warehouse_count: number;
+    cash_note: string;
+    inventory_note: string;
+  };
 };
 
 export type SeriesPoint = { month: string; revenue: number; expense: number; profit: number };

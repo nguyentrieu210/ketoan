@@ -173,49 +173,134 @@ function sumNet(rows: TurnoverRow[]): number {
 }
 
 // ---------------------------------------------------------------------------
-// GET /kpis?from&to (hoặc ?period) — 4 chỉ số KPI đầu Dashboard.
-//   draft_count      = COUNT chứng từ status='draft'
-//   period_turnover  = SUM phát sinh Nợ của GL trong kỳ
-//   profit_estimate  = doanh thu(5/7 Có−Nợ) − chi phí(6/8 Nợ−Có), loại 911
-//   closing_date     = books_closing.closed_until_date
+// GET /kpis?from&to (hoặc ?period) — 4 KPI đầu Dashboard (theo bản MISA/Toka):
+//   cash        = số dư luỹ kế 111+112 (dư Nợ) đến cuối kỳ
+//   receivable  = số dư luỹ kế 131 (dư Nợ) — phải thu khách hàng
+//   payable     = số dư luỹ kế 331 (dư Có) — phải trả nhà cung cấp (đảo dấu)
+//   inventory   = số dư luỹ kế 15x (dư Nợ) — giá trị tồn kho (core chưa có kho ⇒ ~0)
+// Mỗi KPI trả { value, delta_pct(có thể null), spark:[12 điểm số dư 12 tháng] }.
+// meta: số khách/NCC còn công nợ + ghi chú (tồn kho/tiền).
 // ---------------------------------------------------------------------------
+type KpiTrend = { value: number; delta_pct: number | null; spark: number[] };
+
+/** 'YYYY-MM-DD' theo UTC cho 1 Date. */
+function isoUTC(d: Date): string {
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+}
+
+/**
+ * Chuỗi số dư luỹ kế 12 tháng + giá trị as-of + biến động tháng/tháng cho 1 nhóm TK.
+ * Hiệu quả: 1 truy vấn số dư mở đầu + 1 truy vấn phát sinh theo tháng, luỹ kế trong JS.
+ * sign=-1 để đảo dấu nhóm dư Có (vd 331 phải trả → dương).
+ */
+async function kpiTrend(
+  db: D1Database,
+  companyId: string,
+  prefixes: string[],
+  sign: 1 | -1,
+  to: string | undefined,
+): Promise<KpiTrend> {
+  const end = to ? new Date(`${to}T00:00:00Z`) : new Date();
+  // 12 khoá tháng 'YYYY-MM' kết ở tháng của end (cũ → mới).
+  const keys: string[] = [];
+  for (let i = 11; i >= 0; i--) {
+    const d = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - i, 1));
+    keys.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`);
+  }
+  const windowStart = `${keys[0]}-01`;
+  const asOf = to ?? isoUTC(end);
+
+  // Số dư mở đầu window (đến ngày TRƯỚC windowStart).
+  const ws = new Date(`${windowStart}T00:00:00Z`);
+  ws.setUTCDate(ws.getUTCDate() - 1);
+  const opening = await netByPrefixes(db, companyId, prefixes, { to: isoUTC(ws) });
+
+  // Phát sinh ròng (debit-credit) theo tháng trong [windowStart, asOf].
+  const parts = prefixes.map(() => "a.account_number LIKE ?");
+  const likeParams = prefixes.map((p) => `${p}%`);
+  const rows = await all<{ month: string; net: number }>(
+    db,
+    `SELECT substr(g.posting_date,1,7) AS month,
+            COALESCE(SUM(g.debit - g.credit),0) AS net
+       FROM general_ledger_entries g
+       JOIN accounts a ON a.id = g.account_id
+      WHERE g.company_id = ? AND (${parts.join(" OR ")})
+        AND g.posting_date >= ? AND g.posting_date <= ?
+      GROUP BY month`,
+    companyId, ...likeParams, windowStart, asOf,
+  );
+  const move = new Map(rows.map((r) => [r.month, r.net]));
+
+  const spark: number[] = [];
+  let bal = opening;
+  for (const k of keys) {
+    bal += move.get(k) ?? 0;
+    spark.push(sign * bal);
+  }
+  const value = spark[spark.length - 1];
+  const prev = spark[spark.length - 2];
+  const delta_pct = prev !== 0 ? ((value - prev) / Math.abs(prev)) * 100 : null;
+  return { value, delta_pct, spark };
+}
+
+/** Số đối tượng còn số dư công nợ (≠0) đến ngày asOf theo tiền tố TK 131/331. */
+async function countOwing(
+  db: D1Database,
+  companyId: string,
+  prefix: string,
+  direction: "debit_minus_credit" | "credit_minus_debit",
+  asOf: string | undefined,
+): Promise<number> {
+  const balExpr = direction === "credit_minus_debit" ? "SUM(g.credit - g.debit)" : "SUM(g.debit - g.credit)";
+  const cond: string[] = ["g.company_id = ?", "a.account_number LIKE ?"];
+  const params: unknown[] = [companyId, `${prefix}%`];
+  if (asOf) {
+    cond.push("g.posting_date <= ?");
+    params.push(asOf);
+  }
+  const rows = await all<{ party_id: string | null; bal: number }>(
+    db,
+    `SELECT g.party_id AS party_id, COALESCE(${balExpr},0) AS bal
+       FROM general_ledger_entries g
+       JOIN accounts a ON a.id = g.account_id
+      WHERE ${cond.join(" AND ")}
+      GROUP BY g.party_id
+      HAVING bal <> 0`,
+    ...params,
+  );
+  return rows.length;
+}
+
 dashboardRoutes.get("/kpis", requirePermission(RESOURCE, "view"), async (c) => {
   const db = c.env.CUSTOMER_DB;
   const companyId = c.get("companyId");
   const q = parseQuery(c, rangeQuery);
-  const { from, to } = await resolveWindow(db, companyId, q);
+  const { to } = await resolveWindow(db, companyId, q);
 
-  const draft = await one<{ n: number }>(
-    db,
-    "SELECT COUNT(*) AS n FROM accounting_vouchers WHERE company_id = ? AND status = 'draft'",
-    companyId,
-  );
-
-  const win = windowClause(from, to);
-  const turnover = await one<{ v: number }>(
-    db,
-    `SELECT COALESCE(SUM(g.debit),0) AS v
-       FROM general_ledger_entries g
-      WHERE g.company_id = ?${win.sql}`,
-    companyId, ...win.params,
-  );
-
-  const f = from ?? WIDE_FROM;
-  const t = to ?? WIDE_TO;
-  const revRows = await turnoverByPrefixes(db, companyId, ["5", "7"], f, t, "credit_minus_debit");
-  const expRows = await turnoverByPrefixes(db, companyId, ["6", "8"], f, t, "debit_minus_credit");
-
-  const closing = await one<{ d: string | null }>(
-    db,
-    "SELECT closed_until_date AS d FROM books_closing WHERE company_id = ?",
-    companyId,
-  );
+  const [cash, receivable, payable, inventory] = await Promise.all([
+    kpiTrend(db, companyId, ["111", "112"], 1, to),
+    kpiTrend(db, companyId, ["131"], 1, to),
+    kpiTrend(db, companyId, ["331"], -1, to),
+    kpiTrend(db, companyId, ["15"], 1, to),
+  ]);
+  const [customers_owing, suppliers_owing] = await Promise.all([
+    countOwing(db, companyId, "131", "debit_minus_credit", to),
+    countOwing(db, companyId, "331", "credit_minus_debit", to),
+  ]);
 
   return ok(c, {
-    draft_count: draft?.n ?? 0,
-    period_turnover: turnover?.v ?? 0,
-    profit_estimate: sumNet(revRows) - sumNet(expRows),
-    closing_date: closing?.d ?? null,
+    cash,
+    receivable,
+    payable,
+    inventory,
+    meta: {
+      customers_owing,
+      suppliers_owing,
+      item_count: 0,
+      warehouse_count: 0,
+      cash_note: "Tiền mặt (111) + tiền gửi ngân hàng (112)",
+      inventory_note: "Chưa dùng phân hệ kho — số dư nhóm 15x",
+    },
   });
 });
 

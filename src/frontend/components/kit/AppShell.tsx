@@ -1,21 +1,32 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { PanelLeftClose, PanelLeft, Search, LogOut, Calculator, ChevronDown, Bell, CalendarRange } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/apiClient";
 import { useAuthStore } from "@/stores/auth";
 import { useCompanyStore } from "@/stores/company";
 import { useCompanies } from "@/hooks/useCompanies";
-import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { visibleNav } from "./nav";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { sidebarNav } from "./nav";
+import { NavIcon } from "./NavIcon";
 import { ThemeToggle } from "./ThemeToggle";
 import { CompanySwitcher } from "./CompanySwitcher";
 import { BottomNav } from "./BottomNav";
 import { CommandPalette } from "./CommandPalette";
 
+/* ============================================================================
+ * AppShell — port PIXEL-FAITHFUL từ App.vue + AppSidebar.vue + AppTopbar.vue
+ * (Toka Kế Toán). Sidebar TRẮNG 234/60px, header 52px, nav-btn 31px icon SVG 17px,
+ * topbar 52px. Giữ CompanySwitcher/ThemeToggle/CommandPalette/BottomNav; số liệu
+ * công ty/niên độ dùng store + REST KeToan (không Frappe).
+ * ========================================================================== */
 const SIDEBAR_KEY = "kt_sidebar_collapsed";
 
 export function AppShell() {
@@ -28,12 +39,12 @@ export function AppShell() {
   });
   const [cmdOpen, setCmdOpen] = useState(false);
   const roles = user?.roles ?? [];
-  const nav = visibleNav(roles);
+  const nav = sidebarNav(roles);
 
   // Bootstrap: nạp công ty user được gán (tự chọn công ty hiện hành).
   useCompanies();
 
-  // Năm tài chính hiện hành (hiển thị ở topbar — doc 44 §A.3).
+  // Năm tài chính hiện hành (badge "Dữ liệu năm …" trên topbar).
   const fyQuery = useQuery({
     queryKey: ["fiscal-years", currentId],
     enabled: !!currentId,
@@ -42,10 +53,12 @@ export function AppShell() {
   });
   const fiscalYears = fyQuery.data?.items ?? [];
   const currentFy = fiscalYears[0];
+  const fyYear = new Date().getFullYear();
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setCmdOpen((v) => !v); }
+      if (e.key === "F3") { e.preventDefault(); setCmdOpen(true); }
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
@@ -66,125 +79,211 @@ export function AppShell() {
     navigate("/login");
   }
 
-  const userMenu = (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" className="gap-2">
-          <span className="grid size-7 place-items-center rounded-full bg-primary/12 text-xs font-semibold text-primary">
-            {(user?.full_name ?? "?").slice(0, 1).toUpperCase()}
-          </span>
-          <span className="hidden max-w-32 truncate text-sm sm:inline">{user?.full_name}</span>
-          <ChevronDown className="size-4 opacity-60" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuLabel>
-          <div className="font-medium">{user?.full_name}</div>
-          <div className="text-xs text-muted-foreground">{user?.email}</div>
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem disabled>Hồ sơ & đổi mật khẩu (đang xây)</DropdownMenuItem>
-        <DropdownMenuItem onClick={() => void logout()} className="text-danger">
-          <LogOut className="size-4" /> Đăng xuất
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
+  const initials = (user?.full_name ?? "TK").split(/\s+/).filter(Boolean).slice(0, 2).map((s) => s[0]).join("").toUpperCase() || "TK";
 
   return (
-    <div className="flex min-h-dvh bg-background">
-      {/* Sidebar desktop */}
-      <aside className={cn("hidden shrink-0 flex-col border-r border-border bg-surface lg:flex", collapsed ? "w-16" : "w-64")}>
-        <div className={cn("flex h-14 items-center gap-2 border-b border-border px-4", collapsed && "justify-center px-0")}>
-          <Calculator className="size-6 shrink-0 text-primary" />
-          {!collapsed && <span className="truncate font-semibold">Toka Kế toán</span>}
+    <div
+      className="tk-shell"
+      style={{
+        display: "flex",
+        width: "100%",
+        height: "100dvh",
+        background: "var(--tk-bg)",
+        color: "var(--tk-text)",
+        fontSize: "13.5px",
+        lineHeight: 1.45,
+        overflow: "hidden",
+      }}
+    >
+      {/* ---- Sidebar (desktop) — AppSidebar.vue ---- */}
+      <aside
+        className="hidden lg:flex"
+        style={{
+          flexDirection: "column",
+          flex: "none",
+          width: (collapsed ? 60 : 234) + "px",
+          background: "var(--tk-surface)",
+          borderRight: "1px solid var(--tk-border)",
+          transition: "width .18s ease",
+          overflow: "hidden",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10, height: 52, padding: "0 12px 0 14px", flex: "none" }}>
+          <div style={{ width: 26, height: 26, flex: "none", borderRadius: 7, background: "var(--tk-ai-grad)", display: "grid", placeItems: "center", color: "#fff", fontSize: 13, fontWeight: 700 }}>T</div>
+          {!collapsed && (
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: "13.5px", fontWeight: 600, letterSpacing: "-.01em", whiteSpace: "nowrap" }}>Toka Kế Toán</div>
+            </div>
+          )}
         </div>
-        <nav className="flex-1 space-y-1 overflow-y-auto p-2">
-          {nav.map((it) => (
-            <NavLink
-              key={it.to}
-              to={it.to}
-              className={({ isActive }) =>
-                cn(
-                  "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                  isActive ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                  collapsed && "justify-center px-0",
-                )
-              }
-              title={collapsed ? it.label : undefined}
-            >
-              <it.icon className="size-5 shrink-0" />
-              {!collapsed && (
-                <span className="flex flex-1 items-center truncate">
-                  {it.label}
-                  {it.soon && <span className="ml-auto rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">soon</span>}
-                </span>
-              )}
-            </NavLink>
-          ))}
+
+        <nav style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: "6px 8px 12px", display: "flex", flexDirection: "column", gap: 1 }}>
+          {nav.map((it) =>
+            it.soon ? (
+              <button
+                key={it.key}
+                type="button"
+                title={`${it.label} — đang xây`}
+                className="tk-nav-btn"
+                style={{ marginTop: (it.mt || 0) + "px" }}
+                onClick={() => toast.info(`Phân hệ "${it.label}" đang được phát triển.`)}
+              >
+                <NavIcon d={it.d} size={17} />
+                {!collapsed && (
+                  <>
+                    <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{it.label}</span>
+                    <span style={{ fontSize: 10, fontWeight: 600, color: "var(--tk-faint)", border: "1px solid var(--tk-border)", borderRadius: 5, padding: "1px 5px", flex: "none" }}>đang xây</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <NavLink
+                key={it.key}
+                to={it.to}
+                title={it.label}
+                className={({ isActive }) => "tk-nav-btn" + (isActive ? " active" : "")}
+                style={{ marginTop: (it.mt || 0) + "px" }}
+              >
+                <NavIcon d={it.d} size={17} />
+                {!collapsed && <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{it.label}</span>}
+              </NavLink>
+            ),
+          )}
         </nav>
-        <div className="border-t border-border p-2">
-          <Button variant="ghost" size="sm" className="w-full justify-center" onClick={toggleCollapsed}>
-            {collapsed ? <PanelLeft className="size-4" /> : <><PanelLeftClose className="size-4" /> Thu gọn</>}
-          </Button>
+
+        <div style={{ flex: "none", padding: 8, borderTop: "1px solid var(--tk-border)" }}>
+          <button type="button" title="Thu gọn menu" className="tk-collapse-btn" onClick={toggleCollapsed}>
+            <svg viewBox="0 0 20 20" width="16" height="16" style={{ flex: "none", transform: `rotate(${collapsed ? 180 : 0}deg)`, transition: "transform .18s" }} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
+              <path d="M11.5 5L7 10l4.5 5M3.5 3.5v13" />
+            </svg>
+            {!collapsed && <span>Thu gọn</span>}
+          </button>
         </div>
       </aside>
 
-      {/* Main */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b border-border bg-surface/90 px-3 backdrop-blur sm:px-4">
-          <span className="flex items-center gap-2 font-semibold lg:hidden">
-            <Calculator className="size-5 text-primary" />
+      {/* ---- Cột phải: topbar + main ---- */}
+      <div className="tk-main-col" style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
+        {/* Topbar — AppTopbar.vue */}
+        <header
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            height: 52,
+            padding: "0 16px",
+            background: "var(--tk-surface)",
+            borderBottom: "1px solid var(--tk-border)",
+            flex: "none",
+            position: "relative",
+            zIndex: 60,
+          }}
+        >
+          {/* Logo mini (mobile — sidebar ẩn) */}
+          <span className="lg:hidden" style={{ display: "flex", alignItems: "center", flex: "none" }}>
+            <span style={{ width: 26, height: 26, borderRadius: 7, background: "var(--tk-ai-grad)", display: "grid", placeItems: "center", color: "#fff", fontSize: 13, fontWeight: 700 }}>T</span>
           </span>
+
+          {/* Chọn công ty (component sẵn có) */}
           <CompanySwitcher />
-          {/* Năm tài chính hiện hành (chọn năm — doc 44 §A.3) */}
-          {currentFy && (
+
+          {/* Năm dữ liệu (Fiscal Year) — ẩn trên mobile */}
+          <div className="hidden items-center gap-2 sm:flex" style={{ flex: "none" }}>
+            <div style={{ width: 1, height: 18, background: "var(--tk-border)" }} />
             <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" className="hidden gap-1.5 sm:inline-flex">
-                  <CalendarRange className="size-4 opacity-70" />
-                  <span className="text-sm font-medium">Niên độ {currentFy.code}</span>
-                  <ChevronDown className="size-3.5 opacity-60" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-52">
-                <DropdownMenuLabel>Năm tài chính</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                {fiscalYears.map((fy) => (
-                  <DropdownMenuItem key={fy.id} className="justify-between">
-                    Niên độ {fy.code}
-                    {fy.status === "closed" && <Badge variant="secondary" className="text-[10px]">đã đóng</Badge>}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="tk-hv2"
+                style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 10px", border: "none", borderRadius: 6, background: "transparent", color: "var(--tk-muted)", fontSize: 13, fontWeight: 500, cursor: "pointer", whiteSpace: "nowrap", flex: "none", fontFamily: "inherit" }}
+              >
+                <span>Dữ liệu năm {currentFy?.code ?? fyYear}</span>
+                <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="var(--tk-faint)" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M6 8l4 4 4-4" /></svg>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-56">
+              <DropdownMenuLabel>Năm tài chính</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              {fiscalYears.length === 0 && (
+                <div className="px-2 py-3 text-center text-sm text-muted-foreground">Chưa có niên độ.</div>
+              )}
+              {fiscalYears.map((fy) => (
+                <DropdownMenuItem key={fy.id} className="justify-between">
+                  Dữ liệu năm {fy.code}
+                  {fy.status === "closed" && <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">đã đóng</span>}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
             </DropdownMenu>
-          )}
-          <button
-            onClick={() => setCmdOpen(true)}
-            className="ml-auto hidden items-center gap-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-muted-foreground hover:bg-accent/40 sm:flex"
-          >
-            <Search className="size-4" /> Tìm nhanh <kbd className="ml-2 rounded border border-border px-1 text-[10px]">Ctrl K</kbd>
-          </button>
-          <div className="ml-auto flex items-center gap-1 sm:ml-0">
-            {/* Chuông thông báo (in-app) — khung, doc 44 §A.3 */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="relative">
-                  <Bell className="size-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
-                <DropdownMenuLabel>Thông báo</DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                <div className="px-2 py-6 text-center text-sm text-muted-foreground">Chưa có thông báo mới.</div>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <ThemeToggle />
-            {userMenu}
           </div>
+
+          <div style={{ flex: 1 }} />
+
+          {/* Ô tìm kiếm Ctrl+K — ẩn trên mobile (dùng FAB/BottomNav) */}
+          <div className="hidden sm:block" style={{ flex: "none" }}>
+          <button type="button" className="tk-search-btn" onClick={() => setCmdOpen(true)}>
+            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round"><path d="M9 14.5a5.5 5.5 0 100-11 5.5 5.5 0 000 11zM13 13l4 4" /></svg>
+            <span style={{ flex: 1, textAlign: "left" }}>Tìm kiếm hoặc gõ lệnh…</span>
+            <span style={{ display: "flex", gap: 3 }}>
+              <kbd style={{ fontFamily: "inherit", fontSize: "10.5px", fontWeight: 600, padding: "2px 5px", border: "1px solid var(--tk-border)", borderRadius: 4, background: "var(--tk-surface)", color: "var(--tk-faint)" }}>Ctrl</kbd>
+              <kbd style={{ fontFamily: "inherit", fontSize: "10.5px", fontWeight: 600, padding: "2px 5px", border: "1px solid var(--tk-border)", borderRadius: 4, background: "var(--tk-surface)", color: "var(--tk-faint)" }}>K</kbd>
+            </span>
+          </button>
+          </div>
+
+          {/* Trợ lý AI (khung — chưa có backend AI) */}
+          <div style={{ borderRadius: 99, padding: 1, background: "var(--tk-ai-grad)", flex: "none" }} className="hidden sm:block">
+            <button
+              type="button"
+              className="tk-hv2"
+              title="Trợ lý AI"
+              style={{ display: "flex", alignItems: "center", gap: 6, height: 30, padding: "0 11px", border: "none", borderRadius: 99, background: "var(--tk-surface)", cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit" }}
+              onClick={() => toast.info("Trợ lý AI đang được phát triển.")}
+            >
+              <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="var(--tk-locked)" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M10 2.5l1.8 5.7 5.7 1.8-5.7 1.8L10 17.5l-1.8-5.7-5.7-1.8 5.7-1.8z" /></svg>
+              <span style={{ fontSize: 12, fontWeight: 600, background: "var(--tk-ai-grad)", WebkitBackgroundClip: "text", backgroundClip: "text", color: "transparent" }}>Trợ lý AI</span>
+            </button>
+          </div>
+
+          {/* Theme (component sẵn có) */}
+          <ThemeToggle className="tk-icon-btn" />
+
+          {/* Chuông thông báo (khung) */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className="tk-icon-btn" title="Thông báo">
+                <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round"><path d="M15.5 14H4.5c1-1.2 1.5-2 1.5-5a4 4 0 118 0c0 3 .5 3.8 1.5 5zM8.5 16.5a1.6 1.6 0 003 0" /></svg>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-72">
+              <DropdownMenuLabel>Thông báo</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <div className="px-2 py-6 text-center text-sm text-muted-foreground">Không có thông báo nào.</div>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {/* Avatar */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className="tk-avatar-btn" title={user?.full_name ?? "Người dùng"}>
+                <span style={{ width: 28, height: 28, borderRadius: 99, background: "var(--tk-primary-soft)", color: "var(--tk-primary)", display: "grid", placeItems: "center", fontSize: "11.5px", fontWeight: 700 }}>{initials}</span>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-60">
+              <DropdownMenuLabel>
+                <div className="font-medium">{user?.full_name ?? "Người dùng"}</div>
+                <div className="text-xs text-muted-foreground">{user?.email ?? "Toka Kế Toán"}</div>
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled>Hồ sơ &amp; đổi mật khẩu (đang xây)</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void logout()} className="text-danger">Đăng xuất</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </header>
 
-        <main className="min-w-0 flex-1 overflow-x-hidden px-4 py-5 pb-24 sm:px-6 lg:pb-8">
+        <main
+          className="min-w-0 flex-1 overflow-auto overflow-x-hidden px-4 py-5 pb-24 sm:px-6 lg:pb-8"
+          style={{ position: "relative", minHeight: 0 }}
+        >
           <Outlet />
         </main>
       </div>

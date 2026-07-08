@@ -1,103 +1,32 @@
-import type { ReactNode } from "react";
-import { cn } from "@/lib/utils";
-import { Card } from "@/components/ui/card";
-
-/* ============================================================================
- * DashKpiCard — thẻ KPI kiểu MISA: nhãn + chip icon + số lớn + sparkline/ghi chú.
- * Sparkline (area mini) vẽ SVG dùng currentColor → nhận màu theo sparkTone.
- * ========================================================================== */
-
-const TONE_CHIP: Record<string, string> = {
-  primary: "bg-primary/12 text-primary",
-  success: "bg-success/12 text-success",
-  warning: "bg-warning/15 text-warning",
-  danger: "bg-danger/12 text-danger",
-  locked: "bg-locked/15 text-locked",
-  muted: "bg-muted text-muted-foreground",
-};
-
-const SPARK_TONE: Record<string, string> = {
-  primary: "text-primary",
-  success: "text-success",
-  warning: "text-warning",
-  danger: "text-danger",
-  locked: "text-locked",
-  muted: "text-muted-foreground",
-};
-
-type Tone = keyof typeof TONE_CHIP;
-
-/** Sparkline area mini — cần ≥2 điểm; dùng currentColor. */
-export function DashSparkline({ values, className }: { values: number[]; className?: string }) {
-  if (!values || values.length < 2) return null;
-  const W = 100;
-  const H = 28;
-  const p = 2;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const range = max - min || 1;
-  const step = (W - 2 * p) / (values.length - 1);
-  const pts = values.map((v, i) => [p + i * step, p + (H - 2 * p) * (1 - (v - min) / range)] as const);
-  const line = pts.map((pt, i) => `${i ? "L" : "M"}${pt[0].toFixed(1)} ${pt[1].toFixed(1)}`).join(" ");
-  const area = `${line} L${pts[pts.length - 1][0].toFixed(1)} ${H} L${pts[0][0].toFixed(1)} ${H} Z`;
-  return (
-    <svg viewBox={`0 0 ${W} ${H}`} className={cn("h-7 w-full", className)} preserveAspectRatio="none" aria-hidden>
-      <path d={area} fill="currentColor" opacity={0.12} />
-      <path
-        d={line}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={1.5}
-        vectorEffect="non-scaling-stroke"
-        strokeLinejoin="round"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-export function DashKpiCard({
-  label,
-  value,
-  unit,
-  tone = "muted",
-  icon,
-  valueClassName,
-  spark,
-  sparkTone,
-  foot,
-}: {
+/* DashKpiCard — 1 KPI card + sparkline + delta badge, port 1:1 từ DashKpiCard.vue. */
+export type KpiCard = {
   label: string;
-  value: ReactNode;
-  /** Đơn vị nhỏ sau số (vd "₫"). */
-  unit?: ReactNode;
-  tone?: Tone;
-  icon: ReactNode;
-  valueClassName?: string;
-  spark?: number[];
-  sparkTone?: Tone;
-  foot?: ReactNode;
-}) {
-  const hasSpark = !!spark && spark.length >= 2;
+  value: string;
+  note: string;
+  sCl: string;
+  pts: string;
+  dx: string;
+  dy: string;
+  dTxt: string;
+  dCl: string;
+  dBg: string;
+};
+
+export function DashKpiCard({ k }: { k: KpiCard }) {
   return (
-    <Card className="flex flex-col p-4">
-      <div className="flex items-start justify-between gap-2">
-        <span className="text-sm font-medium text-muted-foreground">{label}</span>
-        <span className={cn("grid size-9 shrink-0 place-items-center rounded-lg [&_svg]:size-5", TONE_CHIP[tone])} aria-hidden>
-          {icon}
-        </span>
+    <div style={{ background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, padding: "14px 16px 12px", boxShadow: "var(--tk-shadow)" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <span style={{ fontSize: "12.5px", fontWeight: 500, color: "var(--tk-muted)" }}>{k.label}</span>
+        <span style={{ fontSize: 11, fontWeight: 600, padding: "2px 7px", borderRadius: 99, color: k.dCl, background: k.dBg }}>{k.dTxt}</span>
       </div>
-      <div className={cn("mt-2 truncate text-2xl font-semibold tracking-tight tabular-nums", valueClassName)}>
-        {value}
-        {unit && <span className="ml-1 text-base font-normal text-muted-foreground">{unit}</span>}
+      <div style={{ fontSize: 23, fontWeight: 600, letterSpacing: "-.02em", marginTop: 7, fontVariantNumeric: "tabular-nums" }}>{k.value}</div>
+      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10, marginTop: 6 }}>
+        <span style={{ fontSize: "11.5px", color: "var(--tk-faint)" }}>{k.note}</span>
+        <svg viewBox="0 0 88 30" width="88" height="30" style={{ flex: "none" }}>
+          {k.pts && <polyline points={k.pts} fill="none" stroke={k.sCl} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />}
+          {k.pts && <circle cx={k.dx} cy={k.dy} r={2.4} fill={k.sCl} />}
+        </svg>
       </div>
-      {hasSpark ? (
-        <div className={cn("mt-3", SPARK_TONE[sparkTone ?? tone])}>
-          <DashSparkline values={spark} />
-        </div>
-      ) : (
-        foot && <div className="mt-1 text-xs text-muted-foreground">{foot}</div>
-      )}
-    </Card>
+    </div>
   );
 }
