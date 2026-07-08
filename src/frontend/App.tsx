@@ -19,6 +19,9 @@ import CompaniesPage from "@/screens/CompaniesPage";
 import OpeningBalancePage from "@/screens/OpeningBalancePage";
 import BankPage from "@/screens/BankPage";
 import AdminApprovalRulesPage from "@/screens/AdminApprovalRulesPage";
+import InvoicesPage from "@/screens/InvoicesPage";
+import InvoiceFormPage from "@/screens/InvoiceFormPage";
+import ThuePage from "@/screens/ThuePage";
 
 export default function App() {
   const { user, ready } = useCurrentUser();
@@ -43,6 +46,11 @@ export default function App() {
         <Route path="/chung-tu" element={<VouchersPage />} />
         <Route path="/chung-tu/moi" element={<VoucherFormPage />} />
         <Route path="/chung-tu/:id" element={<VoucherFormPage />} />
+        <Route path="/ban-hang" element={<InvoicesPage direction="sales" />} />
+        <Route path="/mua-hang" element={<InvoicesPage direction="purchase" />} />
+        <Route path="/hoa-don/moi" element={<InvoiceFormPage />} />
+        <Route path="/hoa-don/:id" element={<InvoiceFormPage />} />
+        <Route path="/thue" element={<ThuePage />} />
         <Route path="/ket-chuyen" element={<AllocationPage />} />
         <Route path="/ky-ke-toan" element={<PeriodsPage />} />
         <Route path="/so-du-ban-dau" element={<OpeningBalancePage />} />
