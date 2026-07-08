@@ -53,6 +53,7 @@ type InvoiceRow = {
   net_amount: number;
   tax_amount: number;
   total_amount: number;
+  paid_amount: number;
   status: string;
   voucher_id: string | null;
   description: string | null;
@@ -70,7 +71,7 @@ type InvoiceRow = {
 const INVOICE_COLS =
   "id, company_id, direction, invoice_no, posting_date, party_type, party_id, party_tax_code, party_name, " +
   "invoice_symbol, invoice_number, invoice_date, control_account_id, tax_account_id, net_amount, tax_amount, " +
-  "total_amount, status, voucher_id, description, created_by, posted_by, posted_at, cancelled_by, cancelled_at, " +
+  "total_amount, paid_amount, status, voucher_id, description, created_by, posted_by, posted_at, cancelled_by, cancelled_at, " +
   "cancel_reason, created_at, updated_at, deleted_at";
 
 function ipOf(c: { req: { header: (k: string) => string | undefined } }): string | null {
@@ -167,7 +168,17 @@ invoiceRoutes.get("/:id", requirePermission(RESOURCE, "view"), async (c) => {
       inv.voucher_id,
     );
   }
-  return ok(c, { item: inv, lines, voucher });
+  const payments = await all(
+    db,
+    `SELECT p.id, p.payment_date, p.amount, p.cash_account_id, p.voucher_id, p.description,
+            v.voucher_no AS voucher_no, a.account_number AS cash_account_number
+       FROM invoice_payments p
+       LEFT JOIN accounting_vouchers v ON v.id = p.voucher_id
+       LEFT JOIN accounts a ON a.id = p.cash_account_id
+      WHERE p.invoice_id = ? ORDER BY p.created_at ASC`,
+    inv.id,
+  );
+  return ok(c, { item: inv, lines, voucher, payments, remaining: inv.total_amount - inv.paid_amount });
 });
 
 // ---------------------------------------------------------------------------
@@ -525,4 +536,77 @@ invoiceRoutes.post("/:id/cancel", requirePermission(RESOURCE, "delete"), async (
     company_id: companyId, before: inv, after, ip: ipOf(c),
   });
   return ok(c, { item: after });
+});
+
+// ---------------------------------------------------------------------------
+// POST /:id/pay — thu/chi tiền theo hóa đơn (đối trừ công nợ 131/331).
+//   Bán (RV): Nợ tiền / Có 131 (party). Mua (PV): Nợ 331 (party) / Có tiền.
+//   Cộng dồn paid_amount; chặn thu/chi vượt số còn lại.
+// ---------------------------------------------------------------------------
+const paySchema = z.object({
+  payment_date: z.string().regex(DATE_RE),
+  amount: z.number().int().min(1),
+  cash_account_id: z.string().min(1),
+  description: z.string().trim().max(500).nullable().optional(),
+});
+
+invoiceRoutes.post("/:id/pay", requirePermission(RESOURCE, "post"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const body = await parseBody(c, paySchema);
+
+  const inv = await one<InvoiceRow>(
+    db, `SELECT ${INVOICE_COLS} FROM invoices WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, id, companyId,
+  );
+  if (!inv) throw new ApiError("INVOICE_NOT_FOUND", 404);
+  if (inv.status !== "posted") throw new ApiError("INVOICE_NOT_POSTED", 409, "Chỉ thu/chi được hóa đơn đã ghi sổ.");
+  const remaining = inv.total_amount - inv.paid_amount;
+  if (body.amount > remaining) throw new ApiError("PAYMENT_EXCEEDS_REMAINING", 422, `Vượt số còn phải thanh toán (${remaining}).`);
+  await assertAccountsPostable(db, companyId, [body.cash_account_id, inv.control_account_id]);
+
+  const isSales = inv.direction === "sales";
+  const vType = isSales ? "RV" : "PV";
+  // Dòng chạm 131/331 gắn party; dòng tiền không party.
+  const cashLine = { account_id: body.cash_account_id, debit: isSales ? body.amount : 0, credit: isSales ? 0 : body.amount, party_type: null as string | null, party_id: null as string | null };
+  const ctrlLine = { account_id: inv.control_account_id, debit: isSales ? 0 : body.amount, credit: isSales ? body.amount : 0, party_type: inv.party_type, party_id: inv.party_id };
+  const lines = isSales ? [cashLine, ctrlLine] : [ctrlLine, cashLine];
+
+  const voucherId = genId("vch");
+  const now = nowIso();
+  const remark = `${isSales ? "Thu tiền" : "Chi trả"} HĐ ${inv.invoice_no ?? ""}`.trim();
+  const stmts: D1PreparedStatement[] = [
+    db.prepare(
+      `INSERT INTO accounting_vouchers (id, company_id, voucher_type, voucher_no, posting_date, status, party_type, party_id, total_debit, total_credit, remarks, created_by, created_at, updated_at)
+       VALUES (?,?,?, NULL, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(voucherId, companyId, vType, body.payment_date, inv.party_type, inv.party_id, body.amount, body.amount, remark, user.id, now, now),
+  ];
+  lines.forEach((l, i) => stmts.push(
+    db.prepare(
+      `INSERT INTO accounting_voucher_lines (id, voucher_id, account_id, debit, credit, party_type, party_id, description, line_no)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+    ).bind(genId("vln"), voucherId, l.account_id, l.debit, l.credit, l.party_type, l.party_id, remark, i + 1),
+  ));
+  await db.batch(stmts);
+
+  let voucher;
+  try { voucher = (await postVoucher(db, companyId, voucherId, user.id)).voucher; }
+  catch (e) { await db.prepare("DELETE FROM accounting_vouchers WHERE id = ? AND company_id = ? AND status = 'draft'").bind(voucherId, companyId).run(); throw e; }
+
+  const newPaid = inv.paid_amount + body.amount;
+  await db.batch([
+    db.prepare(
+      `INSERT INTO invoice_payments (id, company_id, invoice_id, payment_date, amount, cash_account_id, voucher_id, description, created_by, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(genId("ipm"), companyId, id, body.payment_date, body.amount, body.cash_account_id, voucher.id, body.description ?? null, user.id, now),
+    db.prepare("UPDATE invoices SET paid_amount = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(newPaid, now, id, companyId),
+  ]);
+
+  const after = await one<InvoiceRow>(db, `SELECT ${INVOICE_COLS} FROM invoices WHERE id = ?`, id);
+  await writeAudit(c.env.PLATFORM_DB, {
+    action: "invoice.pay", actor_user_id: user.id, target_type: "Invoice", target_id: id,
+    company_id: companyId, after: { amount: body.amount, paid: newPaid }, ip: ipOf(c),
+  });
+  return ok(c, { item: after, voucher, remaining: inv.total_amount - newPaid });
 });

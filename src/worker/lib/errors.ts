@@ -68,6 +68,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CONTROL_ACCOUNT_NOT_FOUND: "Chưa có tài khoản công nợ (131/331) để hạch toán hóa đơn.",
   TAX_ACCOUNT_NOT_FOUND: "Chưa có tài khoản thuế GTGT (3331/133) để hạch toán.",
   NOTHING_TO_SETTLE: "Không có số thuế GTGT để kết chuyển kỳ này.",
+  PAYMENT_EXCEEDS_REMAINING: "Số thu/chi vượt quá số còn phải thanh toán của hóa đơn.",
   // --- CCDC / chi phí trả trước (242) ---
   PREPAID_NOT_FOUND: "Không tìm thấy CCDC / chi phí trả trước.",
   PREPAID_NOT_ACTIVE: "Thẻ đã phân bổ xong hoặc đã hủy.",

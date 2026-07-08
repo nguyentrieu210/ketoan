@@ -17,7 +17,7 @@ export type InvoiceRow = {
   id: string; direction: string; invoice_no: string | null; posting_date: string;
   party_name: string | null; party_tax_code: string | null;
   invoice_symbol: string | null; invoice_number: string | null;
-  net_amount: number; tax_amount: number; total_amount: number; status: string;
+  net_amount: number; tax_amount: number; total_amount: number; paid_amount: number; status: string;
 };
 type ListResp = { items: InvoiceRow[]; total: number; has_more: boolean };
 
@@ -59,6 +59,13 @@ export default function InvoicesPage({ direction }: { direction: "sales" | "purc
   const [busy, setBusy] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<InvoiceRow | null>(null);
   const [cancelReason, setCancelReason] = useState("");
+  const [payTarget, setPayTarget] = useState<InvoiceRow | null>(null);
+
+  const cashQuery = useQuery({
+    queryKey: ["accounts-cash", currentId], enabled: !!currentId, retry: false,
+    queryFn: () => api.get<{ items: Array<{ id: string; account_number: string | null; account_name: string; is_group: number; status: string; deleted_at: string | null }> }>("/accounts", { limit: 1000 }),
+  });
+  const cashAccounts = (cashQuery.data?.items ?? []).filter((a) => a.is_group === 0 && a.status === "active" && !a.deleted_at && /^11[12]/.test(a.account_number ?? ""));
 
   const range = rangeOf(ky);
   const listQuery = useQuery({
@@ -190,10 +197,18 @@ export default function InvoicesPage({ direction }: { direction: "sales" | "purc
                       <td style={{ ...tdBase, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums", fontSize: "12.5px" }}>{r.party_tax_code ?? "—"}</td>
                       <td style={{ ...tdBase, textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 500 }}>{fmt(r.net_amount)}</td>
                       <td style={{ ...tdBase, textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--tk-warning)" }}>{fmt(r.tax_amount)}</td>
-                      <td style={{ ...tdBase, textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 600 }}>{fmt(r.total_amount)}</td>
+                      <td style={{ ...tdBase, textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 600 }}>
+                        {fmt(r.total_amount)}
+                        {r.status === "posted" && r.paid_amount > 0 && (
+                          <div style={{ fontSize: "10.5px", fontWeight: 500, color: r.paid_amount >= r.total_amount ? "var(--tk-success)" : "var(--tk-warning)" }}>
+                            {r.paid_amount >= r.total_amount ? "Đã tất toán" : `còn ${fmt(r.total_amount - r.paid_amount)}`}
+                          </div>
+                        )}
+                      </td>
                       <td style={tdBase}><span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 22, padding: "0 9px", borderRadius: 99, background: m.bg, color: m.cl, fontSize: "11.5px", fontWeight: 600, whiteSpace: "nowrap" }}><span style={{ width: 6, height: 6, borderRadius: 99, background: "currentColor" }} />{m.l}</span></td>
                       <td style={{ padding: "4px 10px", borderBottom: "1px solid var(--tk-border)", textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
                         {r.status === "draft" && <button disabled={busy} onClick={() => void post1(r.id)} title="Ghi sổ" style={{ height: 26, padding: "0 8px", border: "1px solid var(--tk-border)", borderRadius: 6, background: "var(--tk-surface)", color: "var(--tk-success)", fontSize: "11px", fontWeight: 600, cursor: "pointer" }}>Ghi sổ</button>}
+                        {r.status === "posted" && r.total_amount > r.paid_amount && <button disabled={busy} onClick={() => setPayTarget(r)} title={isSales ? "Thu tiền" : "Trả tiền"} style={{ height: 26, padding: "0 8px", marginRight: 4, border: "1px solid var(--tk-border)", borderRadius: 6, background: "var(--tk-surface)", color: "var(--tk-primary)", fontSize: "11px", fontWeight: 600, cursor: "pointer" }}>{isSales ? "Thu" : "Trả"}</button>}
                         {r.status === "posted" && <button disabled={busy} onClick={() => setCancelTarget(r)} title="Hủy" style={{ height: 26, padding: "0 8px", border: "1px solid var(--tk-border)", borderRadius: 6, background: "var(--tk-surface)", color: "var(--tk-danger)", fontSize: "11px", fontWeight: 600, cursor: "pointer" }}>Hủy</button>}
                       </td>
                     </tr>
@@ -229,6 +244,57 @@ export default function InvoicesPage({ direction }: { direction: "sales" | "purc
           </div>
         </div>
       )}
+
+      {payTarget && (
+        <PaymentModal invoice={payTarget} isSales={isSales} cashAccounts={cashAccounts} onClose={() => setPayTarget(null)} onDone={() => { setPayTarget(null); void qc.invalidateQueries({ queryKey: listKey }); }} />
+      )}
+    </div>
+  );
+}
+
+/** Modal thu/chi tiền theo hóa đơn. */
+function PaymentModal({ invoice, isSales, cashAccounts, onClose, onDone }: {
+  invoice: InvoiceRow; isSales: boolean;
+  cashAccounts: Array<{ id: string; account_number: string | null; account_name: string }>;
+  onClose: () => void; onDone: () => void;
+}) {
+  const remaining = invoice.total_amount - invoice.paid_amount;
+  const [amount, setAmount] = useState(String(remaining));
+  const [date, setDate] = useState(todayIso());
+  const [cash, setCash] = useState(cashAccounts[0]?.id ?? "");
+  const [busy, setBusy] = useState(false);
+  const toInt = (s: string) => Math.round(Number(String(s).replace(/[^\d]/g, "")) || 0);
+
+  async function submit() {
+    if (toInt(amount) <= 0) return toast.error("Số tiền > 0.");
+    if (toInt(amount) > remaining) return toast.error(`Vượt số còn lại (${fmtAll(remaining)}).`);
+    if (!cash) return toast.error("Chưa chọn tài khoản tiền.");
+    setBusy(true);
+    try {
+      await api.post(`/invoices/${invoice.id}/pay`, { payment_date: date, amount: toInt(amount), cash_account_id: cash });
+      toast.success(isSales ? "Đã thu tiền (Nợ tiền / Có 131)." : "Đã chi trả (Nợ 331 / Có tiền).");
+      onDone();
+    } catch (e) { toast.error(voucherErrorMessage(e, "Không hạch toán được.")); } finally { setBusy(false); }
+  }
+  const label: React.CSSProperties = { fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", marginBottom: 4, display: "block" };
+  const input: React.CSSProperties = { height: 34, width: "100%", border: "1px solid var(--tk-border)", borderRadius: 7, padding: "0 10px", fontSize: "13px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none" };
+
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(16,24,40,.45)", display: "grid", placeItems: "center", zIndex: 210 }} onClick={onClose}>
+      <div style={{ width: "min(440px, 94vw)", background: "var(--tk-surface)", borderRadius: 13, boxShadow: "var(--tk-shadow-lg)", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ fontSize: 15, fontWeight: 600 }}>{isSales ? "Thu tiền" : "Chi trả"} hóa đơn {invoice.invoice_no}</div>
+        <div style={{ fontSize: "12px", color: "var(--tk-muted)", marginTop: 4, marginBottom: 12 }}>Tổng {fmtAll(invoice.total_amount)} · đã {isSales ? "thu" : "trả"} {fmtAll(invoice.paid_amount)} · còn <b style={{ color: "var(--tk-warning)" }}>{fmtAll(remaining)}</b></div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div><label style={label}>Số tiền *</label><input value={amount} onChange={(e) => setAmount(e.target.value)} style={{ ...input, textAlign: "right", fontVariantNumeric: "tabular-nums" }} /></div>
+          <div><label style={label}>Ngày</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={input} /></div>
+          <div style={{ gridColumn: "span 2" }}><label style={label}>Tài khoản tiền (111/112) *</label><select value={cash} onChange={(e) => setCash(e.target.value)} style={input}><option value="">— Chọn —</option>{cashAccounts.map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
+        </div>
+        <div style={{ marginTop: 8, fontSize: "11px", color: "var(--tk-faint)" }}>{isSales ? "Nợ tiền / Có 131 (giảm phải thu)." : "Nợ 331 / Có tiền (giảm phải trả)."}</div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+          <button onClick={onClose} style={{ height: 34, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer" }}>Đóng</button>
+          <button disabled={busy} onClick={() => void submit()} style={{ height: 34, padding: "0 16px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", opacity: busy ? 0.6 : 1 }}>{isSales ? "Thu tiền" : "Chi trả"}</button>
+        </div>
+      </div>
     </div>
   );
 }
