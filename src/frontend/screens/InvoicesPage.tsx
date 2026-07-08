@@ -32,10 +32,11 @@ const KY_OPTS = [
 ];
 function rangeOf(k: string): { from?: string; to?: string } {
   const d = new Date(), y = d.getFullYear(), m = d.getMonth();
-  const iso = (yy: number, mm: number, dd: number) => `${yy}-${String(mm + 1).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
-  if (k === "thisMonth") return { from: iso(y, m, 1), to: iso(y, m + 1, 0) };
-  if (k === "lastMonth") { const pm = m === 0 ? 11 : m - 1, py = m === 0 ? y - 1 : y; return { from: iso(py, pm, 1), to: iso(py, pm + 1, 0) }; }
-  if (k === "thisQuarter") { const q = Math.floor(m / 3); return { from: iso(y, q * 3, 1), to: iso(y, q * 3 + 3, 0) }; }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const f = (x: Date) => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  if (k === "thisMonth") return { from: f(new Date(y, m, 1)), to: f(new Date(y, m + 1, 0)) };
+  if (k === "lastMonth") return { from: f(new Date(y, m - 1, 1)), to: f(new Date(y, m, 0)) };
+  if (k === "thisQuarter") { const q = Math.floor(m / 3); return { from: f(new Date(y, q * 3, 1)), to: f(new Date(y, q * 3 + 3, 0)) }; }
   if (k === "thisYear") return { from: `${y}-01-01`, to: `${y}-12-31` };
   return {};
 }

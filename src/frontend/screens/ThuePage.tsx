@@ -28,8 +28,9 @@ const fmt = (n: number): string => Math.round(Number(n) || 0).toLocaleString("vi
 const rateLabel = (r: number | null): string => (r === null ? "KCT" : `${r}%`);
 function monthRange(): { from: string; to: string } {
   const d = new Date(), y = d.getFullYear(), m = d.getMonth();
-  const iso = (mm: number, dd: number) => `${y}-${String(mm + 1).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
-  return { from: iso(m, 1), to: iso(m + 1, 0) };
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const f = (x: Date) => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  return { from: f(new Date(y, m, 1)), to: f(new Date(y, m + 1, 0)) };
 }
 
 export default function ThuePage() {
