@@ -8,6 +8,11 @@ directory = "./dist/frontend"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 
+# Domain khách: Cloudflare tự tạo DNS + cert cho custom_domain (zone gpcds.site).
+[[routes]]
+pattern = "ketoan.gpcds.site"
+custom_domain = true
+
 [[d1_databases]]
 binding = "PLATFORM_DB"
 database_name = "ketoan-platform"
@@ -23,7 +28,7 @@ binding = "FILES"
 bucket_name = "ketoan-files"
 
 [vars]
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 
 # Cron: khóa sổ tự động rolling-date (00:00 giờ VN = 17:00 UTC) — runAutoClose.
 [triggers]
