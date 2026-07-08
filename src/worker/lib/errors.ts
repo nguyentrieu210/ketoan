@@ -94,6 +94,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAYROLL_ALREADY_POSTED: "Kỳ lương đã ghi sổ (hoặc đã hủy).",
   PAYROLL_EMPTY: "Bảng lương chưa có dòng nào.",
   PAYROLL_ACCOUNT_NOT_FOUND: "Chưa có tài khoản 642/334 để hạch toán lương.",
+  // --- Giá thành (154) ---
+  ORDER_NOT_FOUND: "Không tìm thấy lệnh sản xuất.",
+  ORDER_NOT_OPEN: "Lệnh sản xuất đã hoàn thành hoặc đã hủy.",
+  ORDER_NO_COST: "Lệnh chưa tập hợp chi phí nào để tính giá thành.",
   // --- Kết chuyển lãi lỗ (period allocation) ---
   TARGET_ACCOUNT_NOT_FOUND: "Không tìm thấy tài khoản kết chuyển (911/4212) để hạch toán.",
   PERIOD_ALREADY_ALLOCATED: "Kỳ này đã kết chuyển lãi lỗ (đã có chứng từ PA ghi sổ).",

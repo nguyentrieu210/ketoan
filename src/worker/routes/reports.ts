@@ -733,6 +733,65 @@ async function buildB03(db: D1Database, companyId: string, q: FsQuery): Promise<
 }
 
 // ---------------------------------------------------------------------------
+// buildB09 — Thuyết minh BCTC (B09-DN, rút gọn): thông tin bổ sung số liệu cho
+// các khoản mục BCĐKT (số dư đến ngày) + KQKD (phát sinh trong kỳ). Suy từ GL.
+// ---------------------------------------------------------------------------
+async function buildB09(db: D1Database, companyId: string, q: FsQuery): Promise<ReportBody> {
+  const asOf = q.as_of ?? q.to ?? null;
+  const to = q.to ?? q.as_of ?? null;
+  let from = q.from ?? null;
+  if (!from && to) from = `${to.slice(0, 4)}-01-01`;
+
+  const sumNet = async (prefixes: string[], opts: { to?: string; from?: string } = {}): Promise<number> =>
+    (await balancesByPrefixes(db, companyId, prefixes, opts)).reduce((s, r) => s + r.net, 0);
+  const bal = (prefixes: string[]) => sumNet(prefixes, { to: asOf ?? undefined });          // dư Nợ (net)
+  const balCr = async (prefixes: string[]) => -(await sumNet(prefixes, { to: asOf ?? undefined })); // dư Có
+  const rev = async (prefixes: string[]) => -(await sumNet(prefixes, { from: from ?? undefined, to: to ?? undefined })); // DT (credit−debit)
+  const exp = (prefixes: string[]) => sumNet(prefixes, { from: from ?? undefined, to: to ?? undefined }); // CP (debit−credit)
+
+  const R = (label: string, amount: number | null, indent = 0, bold = false): ReportRow => ({ label, ma_so: "", amount: amount ?? 0, _indent: indent, _bold: bold });
+  const rows: ReportRow[] = [];
+
+  // V. Bổ sung BCĐKT (số dư đến ngày).
+  rows.push(R("V. Thông tin bổ sung cho các khoản mục Bảng cân đối kế toán", null, 0, true));
+  const tm = await bal(["111"]), tg = await bal(["112"]);
+  rows.push(R("1. Tiền", tm + tg, 1, true), R("- Tiền mặt (111)", tm, 2), R("- Tiền gửi ngân hàng (112)", tg, 2));
+  rows.push(R("2. Phải thu của khách hàng (131)", await bal(["131"]), 1, true));
+  const [i152, i153, i154, i155, i156] = [await bal(["152"]), await bal(["153"]), await bal(["154"]), await bal(["155"]), await bal(["156"])];
+  rows.push(R("3. Hàng tồn kho", i152 + i153 + i154 + i155 + i156, 1, true),
+    R("- Nguyên liệu, vật liệu (152)", i152, 2), R("- Công cụ, dụng cụ (153)", i153, 2),
+    R("- Chi phí SXKD dở dang (154)", i154, 2), R("- Thành phẩm (155)", i155, 2), R("- Hàng hóa (156)", i156, 2));
+  const ng = await bal(["211"]), hm = await bal(["214"]); // 214 dư Có → net âm
+  rows.push(R("4. Tài sản cố định hữu hình", ng + hm, 1, true),
+    R("- Nguyên giá (211)", ng, 2), R("- Hao mòn lũy kế (214)", hm, 2), R("- Giá trị còn lại", ng + hm, 2));
+  rows.push(R("5. Phải trả người bán (331)", await balCr(["331"]), 1, true));
+  rows.push(R("6. Thuế và các khoản phải nộp Nhà nước (333)", await balCr(["333"]), 1, true));
+  const von = await balCr(["411"]), lnst = await balCr(["421"]);
+  rows.push(R("7. Vốn chủ sở hữu", von + lnst, 1, true), R("- Vốn góp của chủ sở hữu (411)", von, 2), R("- LNST chưa phân phối (421)", lnst, 2));
+
+  // VI. Bổ sung KQKD (phát sinh trong kỳ).
+  rows.push(R("VI. Thông tin bổ sung cho các khoản mục Báo cáo KQKD (trong kỳ)", null, 0, true));
+  rows.push(R("- Doanh thu bán hàng và cung cấp DV (511)", await rev(["511"]), 1));
+  rows.push(R("- Doanh thu hoạt động tài chính (515)", await rev(["515"]), 1));
+  rows.push(R("- Giá vốn hàng bán (632)", await exp(["632"]), 1));
+  rows.push(R("- Chi phí tài chính (635)", await exp(["635"]), 1));
+  rows.push(R("- Chi phí quản lý kinh doanh (642)", await exp(["642"]), 1));
+  rows.push(R("- Chi phí thuế TNDN (821)", await exp(["821"]), 1));
+
+  const columns: ReportColumn[] = [
+    { key: "label", label: "Chỉ tiêu", type: "text", align: "left" },
+    { key: "ma_so", label: "", type: "text", align: "left" },
+    { key: "amount", label: "Số tiền", type: "currency", align: "right" },
+  ];
+  return {
+    title: "Bản thuyết minh Báo cáo tài chính (B09-DN)",
+    columns, rows,
+    summary: { method: "rút gọn — số liệu từ sổ cái" },
+    meta: { as_of: asOf ?? null, from: from ?? null, to: to ?? null },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // runReport — dispatcher chung cho /reports/:code và /:code.
 // ---------------------------------------------------------------------------
 async function runReport(c: AppContext) {
@@ -757,6 +816,9 @@ async function runReport(c: AppContext) {
       break;
     case "B03":
       body = await buildB03(db, companyId, q);
+      break;
+    case "B09":
+      body = await buildB09(db, companyId, q);
       break;
     default:
       throw new ApiError("REPORT_CODE_INVALID", 400);
@@ -788,7 +850,7 @@ financialStatementsRoutes.use("*", resolveCompany);
 
 const fsAliasQuerySchema = z.object({
   company_id: z.string().optional(),
-  type: z.enum(["B01", "B02", "B03"]).optional().default("B01"),
+  type: z.enum(["B01", "B02", "B03", "B09"]).optional().default("B01"),
   from: z.string().regex(DATE_RE).optional(),
   to: z.string().regex(DATE_RE).optional(),
   as_of: z.string().regex(DATE_RE).optional(),
@@ -803,6 +865,8 @@ financialStatementsRoutes.get("/", requirePermission(RESOURCE, "view"), async (c
 
   const body = q.type === "B03"
     ? await buildB03(db, companyId, q)
+    : q.type === "B09"
+    ? await buildB09(db, companyId, q)
     : await buildFsStatement(db, companyId, q.type, q);
   return ok(c, {
     code: q.type,

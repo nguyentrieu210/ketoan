@@ -49,6 +49,7 @@ export const REPORT_CATALOG: ReportEntry[] = [
   { id: "B01", code: "B01", shortCode: "B01", name: "Bảng cân đối kế toán", group: "Báo cáo tài chính", asOfOnly: true, hint: "B01-DN — số dư đến ngày" },
   { id: "B02", code: "B02", shortCode: "B02", name: "Báo cáo kết quả kinh doanh", group: "Báo cáo tài chính", hint: "B02-DN — doanh thu − chi phí" },
   { id: "B03", code: "B03", shortCode: "B03", name: "Báo cáo lưu chuyển tiền tệ", group: "Báo cáo tài chính", hint: "B03-DN — trực tiếp, phân loại theo TK đối ứng" },
+  { id: "B09", code: "B09", shortCode: "B09", name: "Thuyết minh báo cáo tài chính", group: "Báo cáo tài chính", hint: "B09-DN — thông tin bổ sung số liệu từ sổ cái" },
 ];
 
 /** Entry Sổ cái (dùng cho SoCaiPage — cùng viewer generic, preset code=GL). */
