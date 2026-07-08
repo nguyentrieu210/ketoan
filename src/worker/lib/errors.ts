@@ -67,6 +67,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   NOT_PENDING: "Chứng từ không ở trạng thái chờ duyệt.",
   APPROVAL_ROLE_MISMATCH: "Bạn không phải người duyệt của cấp hiện hành.",
   APPROVAL_RULE_NOT_FOUND: "Không tìm thấy quy tắc duyệt.",
+  CANCEL_LIMIT_EXCEEDED: "Chứng từ vượt hạn mức hủy của bạn — cần Kế toán trưởng hủy.",
+  SEQUENCE_CONFLICT: "Không cấp được số chứng từ do trùng lặp, vui lòng thử lại.",
+  IMPORT_VALIDATION_FAILED: "Dữ liệu nhập khẩu có lỗi, vui lòng kiểm tra lại.",
   // --- Báo cáo ---
   REPORT_CODE_INVALID: "Mã báo cáo không hợp lệ.",
   INTERNAL: "Đã có lỗi xảy ra, vui lòng thử lại.",

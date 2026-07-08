@@ -17,6 +17,8 @@ import DanhMucHubPage from "@/screens/DanhMucHubPage";
 import PartiesPage from "@/screens/PartiesPage";
 import CompaniesPage from "@/screens/CompaniesPage";
 import OpeningBalancePage from "@/screens/OpeningBalancePage";
+import BankPage from "@/screens/BankPage";
+import AdminApprovalRulesPage from "@/screens/AdminApprovalRulesPage";
 
 export default function App() {
   const { user, ready } = useCurrentUser();
@@ -44,9 +46,11 @@ export default function App() {
         <Route path="/ket-chuyen" element={<AllocationPage />} />
         <Route path="/ky-ke-toan" element={<PeriodsPage />} />
         <Route path="/so-du-ban-dau" element={<OpeningBalancePage />} />
+        <Route path="/ngan-hang" element={<BankPage />} />
         <Route path="/so-cai" element={<SoCaiPage />} />
         <Route path="/bao-cao" element={<BaoCaoPage />} />
         <Route path="/cong-ty" element={<CompaniesPage />} />
+        <Route path="/quan-tri" element={<AdminApprovalRulesPage />} />
         <Route path="/" element={<Navigate to="/tong-quan" replace />} />
         <Route path="*" element={<Navigate to="/tong-quan" replace />} />
       </Route>

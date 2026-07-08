@@ -24,3 +24,7 @@ bucket_name = "ketoan-files"
 
 [vars]
 APP_VERSION = "0.1.0"
+
+# Cron: khóa sổ tự động rolling-date (00:00 giờ VN = 17:00 UTC) — runAutoClose.
+[triggers]
+crons = ["0 17 * * *"]

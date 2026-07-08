@@ -11,6 +11,7 @@ import { parseBody, parseQuery } from "../lib/validate";
 import { authMiddleware } from "../middleware/auth";
 import { requirePermission } from "../middleware/permission";
 import { userHasCompany } from "../middleware/company";
+import { buildCoaSeedStmts } from "../lib/coa-seed";
 
 const RESOURCE = "Company";
 
@@ -123,20 +124,21 @@ companyRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
 
   const id = genId("com");
   const now = nowIso();
-  await run(
-    db,
-    `INSERT INTO companies (id, code, name, tax_code, accounting_regime, base_currency, status, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?)`,
-    id,
-    body.code,
-    body.name,
-    body.tax_code ?? null,
-    body.accounting_regime ?? "TT99",
-    body.base_currency ?? "VND",
-    body.status ?? "active",
-    now,
-    now,
-  );
+  // ?seed_coa=true → sinh COA TT99 lõi cho company mới (doc 45 §2.3).
+  const seedCoa = c.req.query("seed_coa") === "true";
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO companies (id, code, name, tax_code, accounting_regime, base_currency, status, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+      )
+      .bind(
+        id, body.code, body.name, body.tax_code ?? null, body.accounting_regime ?? "TT99",
+        body.base_currency ?? "VND", body.status ?? "active", now, now,
+      ),
+  ];
+  if (seedCoa) stmts.push(...buildCoaSeedStmts(db, id, now));
+  await db.batch(stmts);
 
   const created = await one<CompanyRow>(db, `SELECT ${SELECT_COLS} FROM companies WHERE id = ?`, id);
   await writeAudit(c.env.PLATFORM_DB, {
@@ -165,7 +167,7 @@ const updateSchema = z
   })
   .refine((v) => Object.keys(v).length > 0, { message: "Không có trường nào để cập nhật." });
 
-companyRoutes.put("/:id", requirePermission(RESOURCE, "update"), async (c) => {
+companyRoutes.on(["PUT", "PATCH"], "/:id", requirePermission(RESOURCE, "update"), async (c) => {
   const db = c.env.CUSTOMER_DB;
   const user = c.get("user");
   const id = c.req.param("id");
@@ -237,4 +239,95 @@ companyRoutes.put("/:id", requirePermission(RESOURCE, "update"), async (c) => {
     ip: ipOf(c),
   });
   return ok(c, { item: after });
+});
+
+// ---------------------------------------------------------------------------
+// DELETE /:id — xóa mềm company. Chặn nếu còn chứng từ/sổ cái (COMPANY_IN_USE).
+// ---------------------------------------------------------------------------
+companyRoutes.delete("/:id", requirePermission(RESOURCE, "delete"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const user = c.get("user");
+  const id = c.req.param("id");
+
+  const allowed = await userHasCompany(c.env.PLATFORM_DB, user.id, id);
+  if (!allowed) throw new ApiError("COMPANY_FORBIDDEN", 403);
+  const before = await one<CompanyRow>(
+    db, `SELECT ${SELECT_COLS} FROM companies WHERE id = ? AND deleted_at IS NULL`, id,
+  );
+  if (!before) throw new ApiError("COMPANY_NOT_FOUND", 404);
+
+  const inUse = await one<{ n: number }>(
+    db,
+    `SELECT (SELECT COUNT(*) FROM accounting_vouchers WHERE company_id = ?)
+          + (SELECT COUNT(*) FROM general_ledger_entries WHERE company_id = ?) AS n`,
+    id, id,
+  );
+  if (inUse && inUse.n > 0) throw new ApiError("COMPANY_IN_USE", 409);
+
+  await run(db, "UPDATE companies SET deleted_at = ?, updated_at = ? WHERE id = ?", nowIso(), nowIso(), id);
+  await writeAudit(c.env.PLATFORM_DB, {
+    action: "company.delete", actor_user_id: user.id, target_type: "Company",
+    target_id: id, company_id: id, before, ip: ipOf(c),
+  });
+  return ok(c, { ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Gán user ↔ company (user_companies ở PLATFORM_DB). company_id='*' = mọi công ty.
+// ---------------------------------------------------------------------------
+companyRoutes.get("/:id/users", requirePermission(RESOURCE, "view"), async (c) => {
+  const id = c.req.param("id");
+  // Company-scope (như GET /:id): chặn xem roster công ty ngoài phạm vi user (rò PII).
+  if (!(await userHasCompany(c.env.PLATFORM_DB, c.get("user").id, id))) {
+    throw new ApiError("COMPANY_FORBIDDEN", 403);
+  }
+  const items = await all<{ user_id: string; company_id: string; email: string; full_name: string }>(
+    c.env.PLATFORM_DB,
+    `SELECT uc.user_id AS user_id, uc.company_id AS company_id, u.email AS email, u.full_name AS full_name
+       FROM user_companies uc JOIN users u ON u.id = uc.user_id
+      WHERE uc.company_id = ? ORDER BY u.full_name ASC`,
+    id,
+  );
+  return ok(c, { items });
+});
+
+const assignSchema = z.object({
+  user_id: z.string().min(1),
+  company_id: z.string().min(1).optional(),
+});
+
+companyRoutes.post("/:id/users", requirePermission(RESOURCE, "update"), async (c) => {
+  const pdb = c.env.PLATFORM_DB;
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const body = await parseBody(c, assignSchema);
+  const companyId = body.company_id ?? id;
+
+  const dup = await one<{ id: string }>(
+    pdb, "SELECT id FROM user_companies WHERE user_id = ? AND company_id = ?", body.user_id, companyId,
+  );
+  if (dup) throw new ApiError("UNIQUE_CONFLICT", 409, "User đã được gán công ty này.");
+
+  await run(
+    pdb, "INSERT INTO user_companies (id, user_id, company_id, created_at) VALUES (?,?,?,?)",
+    genId("uc"), body.user_id, companyId, nowIso(),
+  );
+  await writeAudit(pdb, {
+    action: "company.assign_user", actor_user_id: user.id, target_type: "Company",
+    target_id: id, company_id: id, after: { user_id: body.user_id, company_id: companyId }, ip: ipOf(c),
+  });
+  return ok(c, { ok: true }, 201);
+});
+
+companyRoutes.delete("/:id/users/:userId", requirePermission(RESOURCE, "update"), async (c) => {
+  const pdb = c.env.PLATFORM_DB;
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const userId = c.req.param("userId");
+  await run(pdb, "DELETE FROM user_companies WHERE user_id = ? AND company_id = ?", userId, id);
+  await writeAudit(pdb, {
+    action: "company.unassign_user", actor_user_id: user.id, target_type: "Company",
+    target_id: id, company_id: id, before: { user_id: userId, company_id: id }, ip: ipOf(c),
+  });
+  return ok(c, { ok: true });
 });

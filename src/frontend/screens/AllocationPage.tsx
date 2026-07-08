@@ -34,17 +34,20 @@ type Period = {
   status: string;
 };
 
-/** Dòng kết chuyển từ server preview. */
+/** Dòng kết chuyển từ server preview (backend trả *_id + *_number). */
 type PreviewLine = {
   description: string;
-  debit_account: string;
-  credit_account: string;
+  debit_account_id: string;
+  debit_account_number: string | null;
+  credit_account_id: string;
+  credit_account_number: string | null;
   amount: number;
 };
 
 type PreviewResponse = {
   lines: PreviewLine[];
-  profit: number;
+  already_allocated?: boolean;
+  summary: { total_income: number; total_expense: number; profit: number };
 };
 
 /** Dòng grid (thêm key ổn định để React re-render đúng). */
@@ -110,7 +113,10 @@ export default function AllocationPage() {
     try {
       const res = await api.post<PreviewResponse>("/period-allocation/preview", { period_id: periodId });
       setLines(res.lines.map((l, i) => ({ ...l, key: `pa_${i}` })));
-      setProfit(res.profit ?? 0);
+      setProfit(res.summary?.profit ?? 0);
+      if (res.already_allocated) {
+        setBlockerr(ALLOC_ERRORS.PERIOD_ALREADY_ALLOCATED);
+      }
     } catch (e) {
       setLines(null);
       const msg = allocErrorMessage(e, "Không lấy được số liệu kết chuyển.");
@@ -128,17 +134,33 @@ export default function AllocationPage() {
 
   async function commit() {
     if (!periodId || !lines) return;
+    // Sau khi sửa số tiền: TK 911 PHẢI triệt tiêu về 0 (mọi doanh thu/chi phí kết chuyển hết, lãi/lỗ
+    // đã chốt sang 4212). Nếu lệch → chặn (nếu không sổ 911 còn số dư treo — doc review 2026-07-08).
+    let net911 = 0;
+    for (const l of lines) {
+      if (l.amount <= 0) continue;
+      if ((l.debit_account_number ?? "").startsWith("911")) net911 += l.amount;
+      if ((l.credit_account_number ?? "").startsWith("911")) net911 -= l.amount;
+    }
+    if (net911 !== 0) {
+      const msg = `Tài khoản 911 chưa cân (chênh ${formatMoney(Math.abs(net911))}). Kiểm lại số tiền các dòng để 911 kết chuyển hết về 4212.`;
+      setBlockerr(msg);
+      toast.error(msg);
+      return;
+    }
     setCommitting(true);
     setBlockerr(null);
     try {
       const payload = {
         period_id: periodId,
-        lines: lines.map((l) => ({
-          description: l.description,
-          debit_account: l.debit_account,
-          credit_account: l.credit_account,
-          amount: l.amount,
-        })),
+        lines: lines
+          .filter((l) => l.amount > 0)
+          .map((l) => ({
+            description: l.description,
+            debit_account_id: l.debit_account_id,
+            credit_account_id: l.credit_account_id,
+            amount: l.amount,
+          })),
       };
       await api.post("/period-allocation/commit", payload);
       toast.success("Đã kết chuyển — sinh chứng từ PA và ghi sổ.");
@@ -168,9 +190,9 @@ export default function AllocationPage() {
               <span className="text-sm font-medium">{l.description}</span>
             </div>
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span>Nợ <b className="tabular-nums text-foreground">{l.debit_account}</b></span>
+              <span>Nợ <b className="tabular-nums text-foreground">{l.debit_account_number}</b></span>
               <span>/</span>
-              <span>Có <b className="tabular-nums text-foreground">{l.credit_account}</b></span>
+              <span>Có <b className="tabular-nums text-foreground">{l.credit_account_number}</b></span>
             </div>
             <Input
               inputMode="numeric"
@@ -199,8 +221,8 @@ export default function AllocationPage() {
               <TableRow key={l.key}>
                 <TableCell className="tabular-nums text-muted-foreground">{i + 1}</TableCell>
                 <TableCell>{l.description}</TableCell>
-                <TableCell className="font-semibold tabular-nums text-primary">{l.debit_account}</TableCell>
-                <TableCell className="font-semibold tabular-nums text-primary">{l.credit_account}</TableCell>
+                <TableCell className="font-semibold tabular-nums text-primary">{l.debit_account_number}</TableCell>
+                <TableCell className="font-semibold tabular-nums text-primary">{l.credit_account_number}</TableCell>
                 <TableCell>
                   <Input
                     inputMode="numeric"

@@ -1,10 +1,11 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { AppEnv } from "../types";
+import type { AppEnv, AppContext } from "../types";
 import { ok } from "../lib/respond";
 import { ApiError } from "../lib/errors";
 import { one, all } from "../lib/db";
 import { parseQuery } from "../lib/validate";
+import { nowIso } from "../lib/time";
 import { authMiddleware } from "../middleware/auth";
 import { requirePermission } from "../middleware/permission";
 import { resolveCompany } from "../middleware/company";
@@ -224,5 +225,532 @@ reportRoutes.get("/bctc/income-statement", requirePermission(RESOURCE, "view"), 
     profit,
     revenue_rows: revenueRows,
     expense_rows: expenseRows,
+  });
+});
+
+// ===========================================================================
+// GENERIC REPORT ENGINE — GET /reports/:code + GET /:code (Report Viewer).
+// Chuẩn hóa mọi báo cáo về envelope { code,title,columns,rows,summary,meta }
+// để FE dựng bảng động (doc 45 Mục 10.2, màn 44 Mục I.3). Codes (case-insensitive):
+//   TRIAL_BALANCE · GL · B01 (CĐKT) · B02 (KQKD) · B03 (LCTT, not_available).
+// B01/B02 chạy từ fs_template_lines (FSTemplate) — B02 loại chứng từ chạm 911.
+// ===========================================================================
+
+type ColType = "text" | "currency" | "int" | "percent";
+type ReportColumn = { key: string; label: string; type: ColType; align: "left" | "right"; indent?: number };
+type ReportRow = Record<string, unknown> & { _indent?: number; _bold?: boolean };
+type ReportBody = {
+  title: string;
+  columns: ReportColumn[];
+  rows: ReportRow[];
+  summary: Record<string, unknown>;
+  meta?: Record<string, unknown>;
+};
+
+const reportQuerySchema = z.object({
+  company_id: z.string().optional(),
+  from: z.string().regex(DATE_RE).optional(),
+  to: z.string().regex(DATE_RE).optional(),
+  as_of: z.string().regex(DATE_RE).optional(),
+  account: z.string().optional(),
+  party: z.string().optional(),
+  period_id: z.string().optional(),
+  fiscal_year_id: z.string().optional(),
+});
+type ReportQuery = z.infer<typeof reportQuerySchema>;
+
+// Tập query con đủ cho engine BCTC (dùng chung /reports/:code và /financial-statements).
+type FsQuery = { from?: string; to?: string; as_of?: string; period_id?: string; fiscal_year_id?: string };
+
+// ---------------------------------------------------------------------------
+// buildTrialBalance — bảng cân đối tài khoản (tái dùng logic gl.ts trial-balance:
+// số dư đầu = luỹ kế GL trước `from`, phát sinh trong kỳ, số dư cuối).
+// ---------------------------------------------------------------------------
+type TbAgg = { account_id: string; account_number: string | null; account_name: string; period_debit: number; period_credit: number };
+
+async function buildTrialBalance(db: D1Database, companyId: string, q: ReportQuery): Promise<ReportBody> {
+  const periodId = q.period_id ?? null;
+  const where: string[] = ["g.company_id = ?"];
+  const params: unknown[] = [companyId];
+  if (periodId) {
+    where.push("g.period_id = ?");
+    params.push(periodId);
+  }
+  if (q.from) {
+    where.push("g.posting_date >= ?");
+    params.push(q.from);
+  }
+  if (q.to) {
+    where.push("g.posting_date <= ?");
+    params.push(q.to);
+  }
+
+  // Ngày mốc số dư đầu kỳ = from (hoặc start_date của kỳ nếu lọc theo period_id).
+  let openingBefore: string | null = q.from ?? null;
+  if (!openingBefore && periodId) {
+    const p = await one<{ start_date: string }>(
+      db, "SELECT start_date FROM accounting_periods WHERE id = ? AND company_id = ?", periodId, companyId,
+    );
+    openingBefore = p?.start_date ?? null;
+  }
+
+  const aggs = await all<TbAgg>(
+    db,
+    `SELECT g.account_id                 AS account_id,
+            a.account_number             AS account_number,
+            a.account_name               AS account_name,
+            COALESCE(SUM(g.debit),0)     AS period_debit,
+            COALESCE(SUM(g.credit),0)    AS period_credit
+       FROM general_ledger_entries g
+       JOIN accounts a ON a.id = g.account_id
+      WHERE ${where.join(" AND ")}
+      GROUP BY g.account_id, a.account_number, a.account_name
+      ORDER BY a.account_number ASC`,
+    ...params,
+  );
+
+  type Combined = {
+    account_id: string; account_number: string | null; account_name: string;
+    opening_net: number; period_debit: number; period_credit: number;
+  };
+  const map = new Map<string, Combined>();
+  for (const r of aggs) {
+    map.set(r.account_id, {
+      account_id: r.account_id, account_number: r.account_number, account_name: r.account_name,
+      opening_net: 0, period_debit: r.period_debit, period_credit: r.period_credit,
+    });
+  }
+  if (openingBefore) {
+    const openRows = await all<{ account_id: string; account_number: string | null; account_name: string; net: number }>(
+      db,
+      `SELECT g.account_id AS account_id, a.account_number AS account_number, a.account_name AS account_name,
+              COALESCE(SUM(g.debit - g.credit),0) AS net
+         FROM general_ledger_entries g
+         JOIN accounts a ON a.id = g.account_id
+        WHERE g.company_id = ? AND g.posting_date < ?
+        GROUP BY g.account_id, a.account_number, a.account_name`,
+      companyId, openingBefore,
+    );
+    for (const r of openRows) {
+      const existing = map.get(r.account_id);
+      if (existing) existing.opening_net = r.net;
+      else map.set(r.account_id, {
+        account_id: r.account_id, account_number: r.account_number, account_name: r.account_name,
+        opening_net: r.net, period_debit: 0, period_credit: 0,
+      });
+    }
+  }
+
+  const combined = [...map.values()].sort((a, b) =>
+    (a.account_number ?? "").localeCompare(b.account_number ?? ""),
+  );
+
+  let totalOpeningDebit = 0, totalOpeningCredit = 0;
+  let totalPeriodDebit = 0, totalPeriodCredit = 0;
+  let totalClosingDebit = 0, totalClosingCredit = 0;
+  const rows: ReportRow[] = [];
+  for (const r of combined) {
+    const openingDebit = r.opening_net > 0 ? r.opening_net : 0;
+    const openingCredit = r.opening_net < 0 ? -r.opening_net : 0;
+    const closingNet = r.opening_net + r.period_debit - r.period_credit;
+    const closingDebit = closingNet > 0 ? closingNet : 0;
+    const closingCredit = closingNet < 0 ? -closingNet : 0;
+    totalOpeningDebit += openingDebit;
+    totalOpeningCredit += openingCredit;
+    totalPeriodDebit += r.period_debit;
+    totalPeriodCredit += r.period_credit;
+    totalClosingDebit += closingDebit;
+    totalClosingCredit += closingCredit;
+    if (openingDebit === 0 && openingCredit === 0 && r.period_debit === 0 && r.period_credit === 0 && closingNet === 0) continue;
+    rows.push({
+      account_number: r.account_number,
+      account_name: r.account_name,
+      opening_debit: openingDebit,
+      opening_credit: openingCredit,
+      period_debit: r.period_debit,
+      period_credit: r.period_credit,
+      closing_debit: closingDebit,
+      closing_credit: closingCredit,
+    });
+  }
+
+  return {
+    title: "Bảng cân đối tài khoản",
+    columns: [
+      { key: "account_number", label: "Số hiệu", type: "text", align: "left" },
+      { key: "account_name", label: "Tên tài khoản", type: "text", align: "left" },
+      { key: "opening_debit", label: "Dư đầu Nợ", type: "currency", align: "right" },
+      { key: "opening_credit", label: "Dư đầu Có", type: "currency", align: "right" },
+      { key: "period_debit", label: "PS Nợ", type: "currency", align: "right" },
+      { key: "period_credit", label: "PS Có", type: "currency", align: "right" },
+      { key: "closing_debit", label: "Dư cuối Nợ", type: "currency", align: "right" },
+      { key: "closing_credit", label: "Dư cuối Có", type: "currency", align: "right" },
+    ],
+    rows,
+    summary: {
+      total_opening_debit: totalOpeningDebit,
+      total_opening_credit: totalOpeningCredit,
+      total_period_debit: totalPeriodDebit,
+      total_period_credit: totalPeriodCredit,
+      total_closing_debit: totalClosingDebit,
+      total_closing_credit: totalClosingCredit,
+      balanced: totalPeriodDebit === totalPeriodCredit && totalClosingDebit === totalClosingCredit,
+    },
+    meta: { period_id: periodId, from: q.from ?? null, to: q.to ?? null },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// buildGL — sổ cái 1 TK: phát sinh + số dư luỹ kế (tái dùng logic /general-ledger).
+// Yêu cầu q.account (account_id). Lọc thêm q.party (party_id) nếu có.
+// ---------------------------------------------------------------------------
+type GlEnvEntry = {
+  posting_date: string;
+  voucher_no: string;
+  debit: number;
+  credit: number;
+  description: string | null;
+};
+
+async function buildGL(db: D1Database, companyId: string, q: ReportQuery): Promise<ReportBody> {
+  if (!q.account) throw new ApiError("VALIDATION_ERROR", 400, "Thiếu tham số account (tài khoản) cho báo cáo GL.");
+
+  const account = await one<{ id: string; account_number: string | null; account_name: string }>(
+    db,
+    "SELECT id, account_number, account_name FROM accounts WHERE id = ? AND company_id = ? AND deleted_at IS NULL",
+    q.account, companyId,
+  );
+  if (!account) throw new ApiError("ACCOUNT_NOT_FOUND", 404);
+
+  // Số dư đầu = luỹ kế trước `from` (nếu có).
+  let opening = 0;
+  if (q.from) {
+    const op = await one<{ net: number }>(
+      db,
+      `SELECT COALESCE(SUM(debit - credit),0) AS net FROM general_ledger_entries
+        WHERE company_id = ? AND account_id = ? AND posting_date < ?`,
+      companyId, q.account, q.from,
+    );
+    opening = op?.net ?? 0;
+  }
+
+  const where: string[] = ["g.company_id = ?", "g.account_id = ?"];
+  const params: unknown[] = [companyId, q.account];
+  if (q.from) {
+    where.push("g.posting_date >= ?");
+    params.push(q.from);
+  }
+  if (q.to) {
+    where.push("g.posting_date <= ?");
+    params.push(q.to);
+  }
+  if (q.party) {
+    where.push("g.party_id = ?");
+    params.push(q.party);
+  }
+
+  const entries = await all<GlEnvEntry>(
+    db,
+    `SELECT g.posting_date, g.voucher_no, g.debit, g.credit,
+            COALESCE(
+              (SELECT l.description FROM accounting_voucher_lines l
+                WHERE l.voucher_id = g.voucher_id AND l.account_id = g.account_id
+                  AND l.description IS NOT NULL AND l.description <> '' LIMIT 1),
+              v.remarks
+            ) AS description
+       FROM general_ledger_entries g
+       LEFT JOIN accounting_vouchers v ON v.id = g.voucher_id
+      WHERE ${where.join(" AND ")}
+      ORDER BY g.posting_date ASC, g.created_at ASC`,
+    ...params,
+  );
+
+  let running = opening;
+  let sumDebit = 0;
+  let sumCredit = 0;
+  const rows: ReportRow[] = [];
+  for (const e of entries) {
+    running += e.debit - e.credit;
+    sumDebit += e.debit;
+    sumCredit += e.credit;
+    rows.push({
+      posting_date: e.posting_date,
+      voucher_no: e.voucher_no,
+      description: e.description,
+      debit: e.debit,
+      credit: e.credit,
+      balance: running,
+    });
+  }
+
+  const title = `Sổ cái tài khoản ${account.account_number ?? ""} — ${account.account_name}`.trim();
+  return {
+    title,
+    columns: [
+      { key: "posting_date", label: "Ngày", type: "text", align: "left" },
+      { key: "voucher_no", label: "Số CT", type: "text", align: "left" },
+      { key: "description", label: "Diễn giải", type: "text", align: "left" },
+      { key: "debit", label: "PS Nợ", type: "currency", align: "right" },
+      { key: "credit", label: "PS Có", type: "currency", align: "right" },
+      { key: "balance", label: "Số dư", type: "currency", align: "right" },
+    ],
+    rows,
+    summary: {
+      account_number: account.account_number,
+      account_name: account.account_name,
+      opening_balance: opening,
+      total_debit: sumDebit,
+      total_credit: sumCredit,
+      closing_balance: running,
+    },
+    meta: { account: account.id, from: q.from ?? null, to: q.to ?? null },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// FSTemplate helpers — số dư TK theo balance_side + số nhập tay.
+// ---------------------------------------------------------------------------
+type FsLine = {
+  id: string; template_code: string; ma_so: string; label: string;
+  indent: number; is_bold: number; sign: number; formula_type: string;
+  account_prefixes: string | null; balance_side: string | null; sum_ma_so: string | null; sort_order: number;
+};
+
+/**
+ * Trình bày số dư theo TÍNH CHẤT tài khoản, GIỮ DẤU (không cắt về 0) — bắt buộc cho BCTC:
+ *   DU_CO → -net (dương khi dư Có; âm khi ngược tính chất, vd 421 lỗ = âm → giữ cân đối 270=440);
+ *   DU_NO / NET / null → net (dương khi dư Nợ).
+ * (Cắt max(...,0) sẽ làm mất số lỗ/số ngược tính chất và phá cân đối bảng — doc review 2026-07-08.)
+ */
+function applySide(net: number, side: string | null): number {
+  if (side === "DU_CO") return -net;
+  return net;
+}
+
+function splitList(csv: string | null): string[] {
+  return (csv ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+/** Số "Nhập tay" (FS Manual Value) theo company + niên độ, fallback 0. */
+async function manualValue(db: D1Database, companyId: string, code: string, maSo: string, fyId: string | null): Promise<number> {
+  const row = await one<{ amount: number }>(
+    db,
+    `SELECT amount FROM fs_manual_values
+      WHERE company_id = ? AND template_code = ? AND ma_so = ? AND fiscal_year_id IS ?`,
+    companyId, code, maSo, fyId,
+  );
+  return row?.amount ?? 0;
+}
+
+// ---------------------------------------------------------------------------
+// buildFsStatement — B01/B02 từ fs_template_lines (FSTemplate).
+//   B01: số dư đến ngày (to = as_of); B02: phát sinh trong kỳ + loại chứng từ 911.
+//   'account_balance' → balancesByPrefixes + balance_side;
+//   'sum_ma_so'       → Σ (sign con × giá trị con) — cho phép cộng/trừ;
+//   'manual'          → fs_manual_values.
+// ---------------------------------------------------------------------------
+async function buildFsStatement(db: D1Database, companyId: string, code: "B01" | "B02", q: FsQuery): Promise<ReportBody> {
+  const tpl = await one<{ code: string; name: string }>(db, "SELECT code, name FROM fs_templates WHERE code = ?", code);
+  const lines = await all<FsLine>(
+    db, "SELECT * FROM fs_template_lines WHERE template_code = ? ORDER BY sort_order ASC", code,
+  );
+
+  // Khoảng thời gian: cho phép suy từ period_id nếu thiếu from/to/as_of.
+  let from = q.from;
+  let to = q.to;
+  let asOf = q.as_of ?? q.to;
+  if (q.period_id && (!to || !from || !asOf)) {
+    const p = await one<{ start_date: string; end_date: string }>(
+      db, "SELECT start_date, end_date FROM accounting_periods WHERE id = ? AND company_id = ?", q.period_id, companyId,
+    );
+    if (p) {
+      from = from ?? p.start_date;
+      to = to ?? p.end_date;
+      asOf = asOf ?? p.end_date;
+    }
+  }
+
+  const fyId = q.fiscal_year_id ?? null;
+
+  // B02 (KQKD) BẮT BUỘC khoảng kỳ: nếu FE xoá kỳ (from rỗng), khoanh về niên độ (ưu tiên
+  // fiscal_year_id, else niên độ mới nhất) thay vì cộng cả đời (doc review 2026-07-08).
+  if (code === "B02" && !from) {
+    const fy = await one<{ start_date: string; end_date: string }>(
+      db,
+      fyId
+        ? "SELECT start_date, end_date FROM fiscal_years WHERE id = ? AND company_id = ?"
+        : "SELECT start_date, end_date FROM fiscal_years WHERE company_id = ? ORDER BY start_date DESC LIMIT 1",
+      ...(fyId ? [fyId, companyId] : [companyId]),
+    );
+    if (fy) {
+      from = fy.start_date;
+      to = to ?? fy.end_date;
+      asOf = to;
+    }
+  }
+
+  const opts = code === "B01" ? { to: asOf } : { from, to, excludeTouch911: true };
+
+  const value = new Map<string, number>();
+  const signOf = new Map<string, number>();
+  const rows: ReportRow[] = [];
+
+  for (const ln of lines) {
+    let amount = 0;
+    if (ln.formula_type === "account_balance") {
+      const prefixes = splitList(ln.account_prefixes);
+      const net = prefixes.length
+        ? (await balancesByPrefixes(db, companyId, prefixes, opts)).reduce((s, r) => s + r.net, 0)
+        : 0;
+      amount = applySide(net, ln.balance_side);
+    } else if (ln.formula_type === "sum_ma_so") {
+      amount = splitList(ln.sum_ma_so).reduce((s, k) => s + (signOf.get(k) ?? 1) * (value.get(k) ?? 0), 0);
+    } else {
+      amount = await manualValue(db, companyId, code, ln.ma_so, fyId);
+    }
+    value.set(ln.ma_so, amount);
+    signOf.set(ln.ma_so, ln.sign ?? 1);
+    rows.push({ ma_so: ln.ma_so, label: ln.label, amount, _indent: ln.indent ?? 0, _bold: (ln.is_bold ?? 0) === 1 });
+  }
+
+  const title = tpl ? `${tpl.name} (${code}-DN)` : code;
+  const columns: ReportColumn[] = [
+    { key: "label", label: "Chỉ tiêu", type: "text", align: "left" },
+    { key: "ma_so", label: "Mã số", type: "text", align: "left" },
+    { key: "amount", label: code === "B01" ? "Số cuối kỳ" : "Kỳ này", type: "currency", align: "right" },
+  ];
+
+  let summary: Record<string, unknown>;
+  let meta: Record<string, unknown>;
+  if (code === "B01") {
+    const totalAssets = value.get("270") ?? 0;
+    const totalResources = value.get("440") ?? 0;
+    summary = { total_assets: totalAssets, total_resources: totalResources, balanced: totalAssets === totalResources };
+    meta = { as_of: asOf ?? null };
+  } else {
+    summary = {
+      doanh_thu_thuan: value.get("10") ?? 0,
+      loi_nhuan_truoc_thue: value.get("50") ?? 0,
+      loi_nhuan_sau_thue: value.get("60") ?? 0,
+      profit: value.get("60") ?? 0,
+    };
+    meta = { from: from ?? null, to: to ?? null };
+  }
+
+  return { title, columns, rows, summary, meta };
+}
+
+// Envelope B03 (LCTT) — design-ref, chưa có FSTemplate → not_available.
+function b03NotAvailable(companyId: string, q: FsQuery): ReportBody & { not_available: true } {
+  return {
+    title: "Báo cáo lưu chuyển tiền tệ (B03-DN)",
+    not_available: true,
+    columns: [],
+    rows: [],
+    summary: {},
+    meta: { as_of: q.as_of ?? q.to ?? null, from: q.from ?? null, to: q.to ?? null },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// runReport — dispatcher chung cho /reports/:code và /:code.
+// ---------------------------------------------------------------------------
+async function runReport(c: AppContext) {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const q = parseQuery(c, reportQuerySchema);
+  const code = (c.req.param("code") ?? "").toUpperCase();
+
+  if (code === "B03") {
+    const body = b03NotAvailable(companyId, q);
+    return ok(c, {
+      code: "B03",
+      title: body.title,
+      not_available: true,
+      columns: body.columns,
+      rows: body.rows,
+      summary: body.summary,
+      meta: { company_id: companyId, ...(body.meta ?? {}), generated_at: nowIso() },
+    });
+  }
+
+  let body: ReportBody;
+  switch (code) {
+    case "TRIAL_BALANCE":
+      body = await buildTrialBalance(db, companyId, q);
+      break;
+    case "GL":
+      body = await buildGL(db, companyId, q);
+      break;
+    case "B01":
+      body = await buildFsStatement(db, companyId, "B01", q);
+      break;
+    case "B02":
+      body = await buildFsStatement(db, companyId, "B02", q);
+      break;
+    default:
+      throw new ApiError("REPORT_CODE_INVALID", 400);
+  }
+
+  return ok(c, {
+    code,
+    title: body.title,
+    columns: body.columns,
+    rows: body.rows,
+    summary: body.summary,
+    meta: { company_id: companyId, ...(body.meta ?? {}), generated_at: nowIso() },
+  });
+}
+
+// Đăng ký: các path CỤ THỂ trước, generic 1-đoạn `/:code` ĐĂNG KÝ CUỐI để không
+// che /general-ledger, /bctc/*. (/general-ledger, /bctc/* static → Hono ưu tiên sẵn.)
+reportRoutes.get("/reports/:code", requirePermission(RESOURCE, "view"), runReport);
+reportRoutes.get("/:code", requirePermission(RESOURCE, "view"), runReport);
+
+// ===========================================================================
+// GET /api/financial-statements?type=B01|B02|B03 — alias tiện ích cho BCTC
+// (doc 45 Mục 10.3). Gọi cùng engine buildFsStatement, trả cùng envelope.
+// Mount ở index: app.route("/api/financial-statements", financialStatementsRoutes).
+// ===========================================================================
+export const financialStatementsRoutes = new Hono<AppEnv>();
+financialStatementsRoutes.use("*", authMiddleware);
+financialStatementsRoutes.use("*", resolveCompany);
+
+const fsAliasQuerySchema = z.object({
+  company_id: z.string().optional(),
+  type: z.enum(["B01", "B02", "B03"]).optional().default("B01"),
+  from: z.string().regex(DATE_RE).optional(),
+  to: z.string().regex(DATE_RE).optional(),
+  as_of: z.string().regex(DATE_RE).optional(),
+  period_id: z.string().optional(),
+  fiscal_year_id: z.string().optional(),
+});
+
+financialStatementsRoutes.get("/", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const q = parseQuery(c, fsAliasQuerySchema);
+
+  if (q.type === "B03") {
+    const body = b03NotAvailable(companyId, q);
+    return ok(c, {
+      code: "B03",
+      title: body.title,
+      not_available: true,
+      columns: body.columns,
+      rows: body.rows,
+      summary: body.summary,
+      meta: { company_id: companyId, ...(body.meta ?? {}), generated_at: nowIso() },
+    });
+  }
+
+  const body = await buildFsStatement(db, companyId, q.type, q);
+  return ok(c, {
+    code: q.type,
+    title: body.title,
+    columns: body.columns,
+    rows: body.rows,
+    summary: body.summary,
+    meta: { company_id: companyId, ...(body.meta ?? {}), generated_at: nowIso() },
   });
 });

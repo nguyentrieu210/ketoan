@@ -1,10 +1,12 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types";
 import { ok } from "../lib/respond";
+import { ApiError } from "../lib/errors";
 import { one, all } from "../lib/db";
 import { genId } from "../lib/id";
 import { nowIso } from "../lib/time";
 import { hashPassword } from "../lib/password";
+import { COA_SEED, buildCoaSeedStmts } from "../lib/coa-seed";
 
 /**
  * POST /api/setup — khởi tạo DEV, IDEMPOTENT.
@@ -85,37 +87,18 @@ async function buildCalendarStmts(
   return { stmts, fiscalYearId, periodsCreated };
 }
 
-/** ~10 tài khoản TT99 lõi (đủ để smoke ledger sau này). is_group=0 (hạch toán trực tiếp). */
-const COA_SEED: Array<{
-  code: string;
-  number: string;
-  name: string;
-  type: "asset" | "liability" | "equity" | "income" | "expense" | null;
-  root: "Asset" | "Liability" | "Equity" | "Income" | "Expense" | null;
-}> = [
-  { code: "111", number: "111", name: "Tiền mặt", type: "asset", root: "Asset" },
-  { code: "112", number: "112", name: "Tiền gửi ngân hàng", type: "asset", root: "Asset" },
-  { code: "131", number: "131", name: "Phải thu của khách hàng", type: "asset", root: "Asset" },
-  { code: "331", number: "331", name: "Phải trả cho người bán", type: "liability", root: "Liability" },
-  { code: "411", number: "411", name: "Vốn đầu tư của chủ sở hữu", type: "equity", root: "Equity" },
-  { code: "421", number: "421", name: "Lợi nhuận sau thuế chưa phân phối", type: "equity", root: "Equity" },
-  { code: "511", number: "511", name: "Doanh thu bán hàng và cung cấp dịch vụ", type: "income", root: "Income" },
-  { code: "632", number: "632", name: "Giá vốn hàng bán", type: "expense", root: "Expense" },
-  { code: "642", number: "642", name: "Chi phí quản lý kinh doanh", type: "expense", root: "Expense" },
-  { code: "911", number: "911", name: "Xác định kết quả kinh doanh", type: null, root: null },
-];
-
 setupRoutes.post("/", async (c) => {
+  // Guard bootstrap: prod set SETUP_TOKEN → bắt buộc header X-Setup-Token khớp (tránh /setup mở anon).
+  const required = c.env.SETUP_TOKEN;
+  if (required && c.req.header("x-setup-token") !== required) {
+    throw new ApiError("FORBIDDEN", 403, "Thiếu hoặc sai X-Setup-Token.");
+  }
   const pdb = c.env.PLATFORM_DB;
   const cdb = c.env.CUSTOMER_DB;
 
   // Idempotent: đã có user → không seed user/company lại, nhưng vẫn TOP-UP niên độ/kỳ.
   const existing = await one<{ n: number }>(pdb, "SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL");
   if (existing && existing.n > 0) {
-    const owner = await one<{ id: string; email: string }>(
-      pdb,
-      "SELECT id, email FROM users ORDER BY created_at ASC LIMIT 1",
-    );
     // Bảo đảm mọi company hiện có đều có niên độ 2026 + 12 kỳ (idempotent).
     const now = nowIso();
     const companies = await all<{ id: string }>(cdb, "SELECT id FROM companies WHERE deleted_at IS NULL");
@@ -130,7 +113,6 @@ setupRoutes.post("/", async (c) => {
     return ok(c, {
       already: true,
       message: "Hệ thống đã được khởi tạo trước đó (đã kiểm tra/bổ sung niên độ + kỳ).",
-      owner: owner ?? null,
       fiscal_year_id: fiscalYearId,
       periods_created: periodsCreated,
     });
@@ -171,16 +153,7 @@ setupRoutes.post("/", async (c) => {
          VALUES (?,?,?,?, 'TT99', 'VND', 'active', ?, ?)`,
       )
       .bind(companyId, "ABC", "Công ty ABC", null, now, now),
-    ...COA_SEED.map((a) =>
-      cdb
-        .prepare(
-          `INSERT INTO accounts
-             (id, company_id, account_code, account_number, account_name, account_type, root_type,
-              parent_account_id, is_group, currency, status, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?, NULL, 0, 'VND', 'active', ?, ?)`,
-        )
-        .bind(genId("acc"), companyId, a.code, a.number, a.name, a.type, a.root, now, now),
-    ),
+    ...buildCoaSeedStmts(cdb, companyId, now),
   ];
 
   // Niên độ 2026 + 12 kỳ tháng (company mới → chắc chắn chưa có, nhồi chung batch).

@@ -12,43 +12,14 @@ import { authMiddleware } from "../middleware/auth";
 import { requirePermission } from "../middleware/permission";
 import { resolveCompany } from "../middleware/company";
 import { VOUCHER_COLS, type VoucherRow } from "../lib/posting";
+import { resolveApprovalChain, APPROVAL_RULE_COLS, type ApprovalRuleRow } from "../lib/approval";
 
 function ipOf(c: { req: { header: (k: string) => string | undefined } }): string | null {
   return c.req.header("cf-connecting-ip") ?? null;
 }
 
-type ApprovalRuleRow = {
-  id: string;
-  company_id: string;
-  voucher_type: string;
-  level: number;
-  min_amount: number;
-  max_amount: number | null;
-  required_role: string;
-  sort_order: number;
-  created_at: string;
-  updated_at: string;
-};
-
-/** Chuỗi cấp duyệt áp dụng cho (voucher_type, amount): rule có min_amount<=amount<=max_amount. */
-async function applicableChain(
-  db: D1Database,
-  companyId: string,
-  voucherType: string,
-  amount: number,
-): Promise<ApprovalRuleRow[]> {
-  return all<ApprovalRuleRow>(
-    db,
-    `SELECT id, company_id, voucher_type, level, min_amount, max_amount, required_role, sort_order, created_at, updated_at
-       FROM approval_rules
-      WHERE company_id = ? AND voucher_type = ?
-        AND min_amount <= ? AND (max_amount IS NULL OR max_amount >= ?)
-      ORDER BY level ASC, sort_order ASC`,
-    companyId, voucherType, amount, amount,
-  );
-}
-
-/** Số tiền tham chiếu để định tuyến duyệt (magnitude chứng từ). */
+/** Số tiền tham chiếu định tuyến duyệt = magnitude chứng từ (doc 45 §4.1 dùng total_debit;
+ *  draft có thể chưa cân nên lấy max để không định tuyến thiếu). */
 function voucherAmount(v: VoucherRow): number {
   return Math.max(v.total_debit, v.total_credit);
 }
@@ -84,7 +55,7 @@ voucherApprovalRoutes.post("/:id/submit", requirePermission("Voucher", "update")
   if (vch.status !== "draft") throw new ApiError("VOUCHER_NOT_DRAFT", 409);
 
   const amount = voucherAmount(vch);
-  const chain = await applicableChain(db, companyId, vch.voucher_type, amount);
+  const chain = await resolveApprovalChain(db, companyId, vch.voucher_type, amount);
 
   if (chain.length === 0) {
     // Dưới ngưỡng thấp nhất → giữ draft, cho phép POST thẳng.
@@ -92,6 +63,9 @@ voucherApprovalRoutes.post("/:id/submit", requirePermission("Voucher", "update")
   }
 
   const now = nowIso();
+  // Bắt đầu CHU KỲ duyệt mới: xóa vết duyệt của chu kỳ trước (reject/edit rồi gửi lại phải duyệt lại
+  // từ cấp 1 — chống bỏ qua cấp đã duyệt của nội dung cũ). Lịch sử đầy đủ giữ ở audit_logs.
+  await run(db, "DELETE FROM voucher_approvals WHERE voucher_id = ?", id);
   await run(
     db,
     "UPDATE accounting_vouchers SET status = 'pending_approval', updated_at = ? WHERE id = ? AND company_id = ? AND status = 'draft'",
@@ -134,20 +108,18 @@ voucherApprovalRoutes.post("/:id/approve", requirePermission("Voucher", "approve
   if (vch.status !== "pending_approval") throw new ApiError("NOT_PENDING", 409);
 
   const amount = voucherAmount(vch);
-  const chain = await applicableChain(db, companyId, vch.voucher_type, amount);
+  const chain = await resolveApprovalChain(db, companyId, vch.voucher_type, amount);
   if (chain.length === 0) throw new ApiError("APPROVAL_RULE_NOT_FOUND", 409);
 
-  const approvedLevels = new Set(
-    (await all<{ level: number }>(
-      db,
-      "SELECT level FROM voucher_approvals WHERE voucher_id = ? AND action = 'approve'",
-      id,
-    )).map((r) => r.level),
-  );
-  const currentRule = chain.find((r) => !approvedLevels.has(r.level));
+  // POSITIONAL (doc 45 §4.3): tiến độ = SỐ LƯỢNG dòng approve của chu kỳ hiện tại; cấp cần duyệt kế
+  // tiếp = chain[doneCount]. Đếm số (không dùng Set<level>) để nhiều rule CÙNG level đều phải duyệt.
+  const doneCount = (await all<{ id: string }>(
+    db, "SELECT id FROM voucher_approvals WHERE voucher_id = ? AND action = 'approve'", id,
+  )).length;
+  const currentRule = chain[doneCount];
   if (!currentRule) {
     // Đã đủ cấp nhưng còn pending → chốt approved (idempotent).
-    await run(db, "UPDATE accounting_vouchers SET status = 'approved', updated_at = ? WHERE id = ?", nowIso(), id);
+    await run(db, "UPDATE accounting_vouchers SET status = 'approved', updated_at = ? WHERE id = ? AND status = 'pending_approval'", nowIso(), id);
     return ok(c, { item: await loadVoucher(db, companyId, id), fully_approved: true });
   }
 
@@ -164,8 +136,7 @@ voucherApprovalRoutes.post("/:id/approve", requirePermission("Voucher", "approve
     genId("vap"), companyId, id, currentRule.level, currentRule.required_role, user.id, now, body.note ?? null,
   );
 
-  approvedLevels.add(currentRule.level);
-  const fullyApproved = chain.every((r) => approvedLevels.has(r.level));
+  const fullyApproved = doneCount + 1 === chain.length;
   if (fullyApproved) {
     await run(
       db,
@@ -205,12 +176,25 @@ voucherApprovalRoutes.post("/:id/reject", requirePermission("Voucher", "approve"
   const vch = await loadVoucher(db, companyId, id);
   if (vch.status !== "pending_approval") throw new ApiError("NOT_PENDING", 409);
 
+  // Role-gate như approve (POSITIONAL): chỉ người duyệt của CẤP HIỆN HÀNH (hoặc chief) được từ chối.
+  const amount = voucherAmount(vch);
+  const chain = await resolveApprovalChain(db, companyId, vch.voucher_type, amount);
+  if (chain.length === 0) throw new ApiError("APPROVAL_RULE_NOT_FOUND", 409);
+  const doneCount = (await all<{ id: string }>(
+    db, "SELECT id FROM voucher_approvals WHERE voucher_id = ? AND action = 'approve'", id,
+  )).length;
+  const currentRule = chain[doneCount];
+  if (!currentRule) throw new ApiError("NOT_PENDING", 409); // đã đủ cấp, không còn để từ chối
+  if (!user.roles.includes(currentRule.required_role) && !user.roles.includes("chief_accountant")) {
+    throw new ApiError("APPROVAL_ROLE_MISMATCH", 403);
+  }
+
   const now = nowIso();
   await run(
     db,
     `INSERT INTO voucher_approvals (id, company_id, voucher_id, level, approver_role, approver_user_id, action, acted_at, note)
      VALUES (?,?,?,?,?,?, 'reject', ?, ?)`,
-    genId("vap"), companyId, id, 0, user.roles[0] ?? "", user.id, now, body.note.trim(),
+    genId("vap"), companyId, id, currentRule.level, currentRule.required_role, user.id, now, body.note.trim(),
   );
   await run(
     db,
@@ -241,8 +225,7 @@ export const approvalRuleRoutes = new Hono<AppEnv>();
 approvalRuleRoutes.use("*", authMiddleware);
 approvalRuleRoutes.use("*", resolveCompany);
 
-const RULE_COLS =
-  "id, company_id, voucher_type, level, min_amount, max_amount, required_role, sort_order, created_at, updated_at";
+const RULE_COLS = APPROVAL_RULE_COLS;
 
 const ruleListQuery = z.object({
   company_id: z.string().optional(),

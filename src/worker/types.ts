@@ -12,6 +12,8 @@ export type Env = {
   APP_VERSION?: string;
   /** Pepper phụ trộn vào mật khẩu (wrangler secret put PASSWORD_SALT). Tùy chọn. */
   PASSWORD_SALT?: string;
+  /** Token bảo vệ endpoint /api/setup ở prod (wrangler secret put SETUP_TOKEN). Có set → bắt buộc header X-Setup-Token. */
+  SETUP_TOKEN?: string;
 };
 
 /** Hành động RBAC — khớp cột can_* của role_permissions. */

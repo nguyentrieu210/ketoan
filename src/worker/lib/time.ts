@@ -14,6 +14,11 @@ export function todayVN(): string {
   return new Date(Date.now() + VN_OFFSET_MS).toISOString().slice(0, 10);
 }
 
+/** Ngày hôm nay (giờ VN) trừ đi n ngày → 'YYYY-MM-DD' (dùng cho auto-close rolling). */
+export function todayVNMinusDays(days: number): string {
+  return new Date(Date.now() + VN_OFFSET_MS - days * 86400000).toISOString().slice(0, 10);
+}
+
 /** Cộng ms vào hiện tại, trả ISO UTC (dùng cho expires_at của session). */
 export function expiryIso(ms: number): string {
   return new Date(Date.now() + ms).toISOString().replace(/\.\d{3}Z$/, "Z");

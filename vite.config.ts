@@ -48,4 +48,10 @@ export default defineConfig({
   ],
   resolve: { alias: { "@": fileURLToPath(new URL("./src/frontend", import.meta.url)) } },
   build: { outDir: "dist/frontend" },
+  // Dev: SPA (5173) proxy /api → Worker (wrangler dev 8792) để 1 origin khi phát triển.
+  server: {
+    host: "127.0.0.1",
+    port: 5173,
+    proxy: { "/api": { target: "http://127.0.0.1:8792", changeOrigin: true } },
+  },
 });

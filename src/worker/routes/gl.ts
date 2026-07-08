@@ -180,6 +180,16 @@ trialBalanceRoutes.get("/", requirePermission(RESOURCE, "view"), async (c) => {
     params.push(query.to);
   }
 
+  // Ngày mốc số dư đầu kỳ = from (hoặc start_date của kỳ nếu lọc theo period_id).
+  let openingBefore: string | null = query.from ?? null;
+  if (!openingBefore && periodId) {
+    const p = await one<{ start_date: string }>(
+      db, "SELECT start_date FROM accounting_periods WHERE id = ? AND company_id = ?", periodId, companyId,
+    );
+    openingBefore = p?.start_date ?? null;
+  }
+
+  // Phát sinh trong kỳ (theo bộ lọc period/from/to).
   const aggs = await all<TbAgg>(
     db,
     `SELECT g.account_id                 AS account_id,
@@ -195,6 +205,53 @@ trialBalanceRoutes.get("/", requirePermission(RESOURCE, "view"), async (c) => {
     ...params,
   );
 
+  // Số dư đầu kỳ: luỹ kế GL posting_date < openingBefore, gộp theo account.
+  type Combined = {
+    account_id: string;
+    account_number: string | null;
+    account_name: string;
+    opening_net: number; // debit - credit trước kỳ
+    period_debit: number;
+    period_credit: number;
+  };
+  const map = new Map<string, Combined>();
+  for (const r of aggs) {
+    map.set(r.account_id, {
+      account_id: r.account_id,
+      account_number: r.account_number,
+      account_name: r.account_name,
+      opening_net: 0,
+      period_debit: r.period_debit,
+      period_credit: r.period_credit,
+    });
+  }
+  if (openingBefore) {
+    const openRows = await all<{ account_id: string; account_number: string | null; account_name: string; net: number }>(
+      db,
+      `SELECT g.account_id AS account_id, a.account_number AS account_number, a.account_name AS account_name,
+              COALESCE(SUM(g.debit - g.credit),0) AS net
+         FROM general_ledger_entries g
+         JOIN accounts a ON a.id = g.account_id
+        WHERE g.company_id = ? AND g.posting_date < ?
+        GROUP BY g.account_id, a.account_number, a.account_name`,
+      companyId, openingBefore,
+    );
+    for (const r of openRows) {
+      const existing = map.get(r.account_id);
+      if (existing) existing.opening_net = r.net;
+      else map.set(r.account_id, {
+        account_id: r.account_id, account_number: r.account_number, account_name: r.account_name,
+        opening_net: r.net, period_debit: 0, period_credit: 0,
+      });
+    }
+  }
+
+  const combined = [...map.values()].sort((a, b) =>
+    (a.account_number ?? "").localeCompare(b.account_number ?? ""),
+  );
+
+  let totalOpeningDebit = 0;
+  let totalOpeningCredit = 0;
   let totalPeriodDebit = 0;
   let totalPeriodCredit = 0;
   let totalClosingDebit = 0;
@@ -202,21 +259,26 @@ trialBalanceRoutes.get("/", requirePermission(RESOURCE, "view"), async (c) => {
   const includeZero = query.include_zero === "true";
 
   const rows = [];
-  for (const r of aggs) {
-    const net = r.period_debit - r.period_credit; // dư cuối (chưa có số dư đầu)
-    const closingDebit = net > 0 ? net : 0;
-    const closingCredit = net < 0 ? -net : 0;
+  for (const r of combined) {
+    const openingDebit = r.opening_net > 0 ? r.opening_net : 0;
+    const openingCredit = r.opening_net < 0 ? -r.opening_net : 0;
+    const closingNet = r.opening_net + r.period_debit - r.period_credit;
+    const closingDebit = closingNet > 0 ? closingNet : 0;
+    const closingCredit = closingNet < 0 ? -closingNet : 0;
+    totalOpeningDebit += openingDebit;
+    totalOpeningCredit += openingCredit;
     totalPeriodDebit += r.period_debit;
     totalPeriodCredit += r.period_credit;
     totalClosingDebit += closingDebit;
     totalClosingCredit += closingCredit;
-    if (!includeZero && r.period_debit === 0 && r.period_credit === 0 && net === 0) continue;
+    if (!includeZero && openingDebit === 0 && openingCredit === 0
+        && r.period_debit === 0 && r.period_credit === 0 && closingNet === 0) continue;
     rows.push({
       account_id: r.account_id,
       account_number: r.account_number,
       account_name: r.account_name,
-      opening_debit: 0,
-      opening_credit: 0,
+      opening_debit: openingDebit,
+      opening_credit: openingCredit,
       period_debit: r.period_debit,
       period_credit: r.period_credit,
       closing_debit: closingDebit,
@@ -240,6 +302,8 @@ trialBalanceRoutes.get("/", requirePermission(RESOURCE, "view"), async (c) => {
     ],
     rows,
     summary: {
+      total_opening_debit: totalOpeningDebit,
+      total_opening_credit: totalOpeningCredit,
       total_period_debit: totalPeriodDebit,
       total_period_credit: totalPeriodCredit,
       total_closing_debit: totalClosingDebit,

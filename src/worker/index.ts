@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { AppEnv } from "./types";
+import type { AppEnv, Env } from "./types";
 import { fromError } from "./lib/respond";
 import { authRoutes } from "./routes/auth";
 import { companyRoutes } from "./routes/companies";
@@ -9,11 +9,14 @@ import { voucherRoutes } from "./routes/vouchers";
 import { glRoutes, trialBalanceRoutes } from "./routes/gl";
 import { partyRoutes } from "./routes/parties";
 import { periodRoutes } from "./routes/periods";
-import { closingRoutes } from "./routes/closing";
+import { fiscalYearRoutes } from "./routes/fiscal-years";
+import { closingRoutes, runAutoClose } from "./routes/closing";
 import { allocationRoutes } from "./routes/allocation";
 import { voucherApprovalRoutes, approvalRuleRoutes } from "./routes/approval";
-import { reportRoutes } from "./routes/reports";
+import { reportRoutes, financialStatementsRoutes } from "./routes/reports";
 import { dashboardRoutes } from "./routes/dashboard";
+import { sequenceRoutes } from "./routes/sequences";
+import { openingRoutes } from "./routes/opening";
 
 const app = new Hono<AppEnv>();
 
@@ -43,13 +46,23 @@ app.route("/api/gl", glRoutes);
 app.route("/api/trial-balance", trialBalanceRoutes);
 app.route("/api/parties", partyRoutes);
 app.route("/api/periods", periodRoutes);
+app.route("/api/fiscal-years", fiscalYearRoutes);
 app.route("/api/books-closing", closingRoutes);
 app.route("/api/period-allocation", allocationRoutes);
 app.route("/api/approval-rules", approvalRuleRoutes);
+app.route("/api/sequences", sequenceRoutes);
+app.route("/api/opening", openingRoutes);
 app.route("/api/reports", reportRoutes);
+app.route("/api/financial-statements", financialStatementsRoutes);
 app.route("/api/dashboard", dashboardRoutes);
 
 // Catch-all 404 chuẩn envelope.
 app.all("/api/*", (c) => c.json({ ok: false, error: { code: "NOT_FOUND", message: "Không tìm thấy API." } }, 404));
 
-export default app;
+// Cloudflare Worker: fetch (HTTP) + scheduled (Cron auto-close sổ rolling-date).
+export default {
+  fetch: app.fetch,
+  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runAutoClose(env.CUSTOMER_DB));
+  },
+};

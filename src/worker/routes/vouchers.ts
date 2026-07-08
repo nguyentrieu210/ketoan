@@ -30,6 +30,32 @@ function ipOf(c: { req: { header: (k: string) => string | undefined } }): string
   return c.req.header("cf-connecting-ip") ?? null;
 }
 
+// Cờ khoá (doc 44 §D.2/§5.1): posting_date <= ngày khoá sổ rolling-date HOẶC kỳ tháng
+// chứa ngày đã 'closed'. Correlated subquery tham chiếu bảng accounting_vouchers (không alias).
+const IS_LOCKED_EXPR = `
+  (CASE WHEN EXISTS (
+      SELECT 1 FROM books_closing bc
+       WHERE bc.company_id = accounting_vouchers.company_id
+         AND bc.closed_until_date IS NOT NULL
+         AND accounting_vouchers.posting_date <= bc.closed_until_date)
+    OR EXISTS (
+      SELECT 1 FROM accounting_periods p
+       WHERE p.company_id = accounting_vouchers.company_id AND p.period_type = 'month'
+         AND p.status = 'closed'
+         AND p.start_date <= accounting_vouchers.posting_date
+         AND p.end_date >= accounting_vouchers.posting_date)
+   THEN 1 ELSE 0 END) AS is_locked`;
+
+type VoucherApprovalRow = {
+  id: string;
+  level: number;
+  approver_role: string;
+  approver_user_id: string;
+  action: string;
+  acted_at: string;
+  note: string | null;
+};
+
 /** Số tiền: số nguyên đồng, không âm (INTEGER). */
 const money = z.number().int().min(0);
 
@@ -115,9 +141,9 @@ voucherRoutes.get("/", requirePermission(RESOURCE, "view"), async (c) => {
   );
   const total = totalRow?.n ?? 0;
 
-  const items = await all<VoucherRow>(
+  const items = await all<VoucherRow & { is_locked: number }>(
     db,
-    `SELECT ${VOUCHER_COLS} FROM accounting_vouchers WHERE ${whereSql}
+    `SELECT ${VOUCHER_COLS}, ${IS_LOCKED_EXPR} FROM accounting_vouchers WHERE ${whereSql}
       ORDER BY posting_date DESC, created_at DESC LIMIT ? OFFSET ?`,
     ...params, query.limit, query.offset,
   );
@@ -137,18 +163,60 @@ voucherRoutes.get("/", requirePermission(RESOURCE, "view"), async (c) => {
 voucherRoutes.get("/:id", requirePermission(RESOURCE, "view"), async (c) => {
   const db = c.env.CUSTOMER_DB;
   const companyId = c.get("companyId");
-  const vch = await one<VoucherRow>(
+  const vch = await one<VoucherRow & { is_locked: number }>(
     db,
-    `SELECT ${VOUCHER_COLS} FROM accounting_vouchers WHERE id = ? AND company_id = ?`,
+    `SELECT ${VOUCHER_COLS}, ${IS_LOCKED_EXPR} FROM accounting_vouchers WHERE id = ? AND company_id = ?`,
     c.req.param("id"), companyId,
   );
   if (!vch) throw new ApiError("VOUCHER_NOT_FOUND", 404);
-  const lines = await all<LineRow>(
+  // Lines + tên/số hiệu TK (FE hiển thị số hiệu ở panel/timeline).
+  const lines = await all<LineRow & { account_number: string | null; account_name: string | null }>(
     db,
-    "SELECT * FROM accounting_voucher_lines WHERE voucher_id = ? ORDER BY line_no ASC",
+    `SELECT l.*, a.account_number AS account_number, a.account_name AS account_name
+       FROM accounting_voucher_lines l
+       LEFT JOIN accounts a ON a.id = l.account_id
+      WHERE l.voucher_id = ? ORDER BY l.line_no ASC`,
     vch.id,
   );
-  return ok(c, { item: vch, lines });
+  // Timeline duyệt (append-only) + đính kèm (chưa có bảng → []).
+  const approvals = await all<VoucherApprovalRow>(
+    db,
+    `SELECT id, level, approver_role, approver_user_id, action, acted_at, note
+       FROM voucher_approvals WHERE voucher_id = ? ORDER BY acted_at ASC, level ASC`,
+    vch.id,
+  );
+  return ok(c, { item: vch, lines, approvals, attachments: [], is_locked: vch.is_locked });
+});
+
+// ---------------------------------------------------------------------------
+// GET /:id/audit — nhật ký before/after (append-only, PLATFORM_DB.audit_logs).
+// ---------------------------------------------------------------------------
+voucherRoutes.get("/:id/audit", requirePermission(RESOURCE, "view"), async (c) => {
+  const companyId = c.get("companyId");
+  const id = c.req.param("id");
+  const vch = await one<{ id: string }>(
+    c.env.CUSTOMER_DB, "SELECT id FROM accounting_vouchers WHERE id = ? AND company_id = ?", id, companyId,
+  );
+  if (!vch) throw new ApiError("VOUCHER_NOT_FOUND", 404);
+  const rows = await all<{
+    id: string; action: string; actor_user_id: string | null;
+    old_json: string | null; new_json: string | null; ip: string | null; created_at: string;
+  }>(
+    c.env.PLATFORM_DB,
+    `SELECT id, action, actor_user_id, old_json, new_json, ip, created_at
+       FROM audit_logs WHERE target_type = 'Voucher' AND target_id = ? AND company_id = ?
+      ORDER BY created_at ASC`,
+    id, companyId,
+  );
+  const safeParse = (s: string | null): unknown => {
+    if (!s) return null;
+    try { return JSON.parse(s); } catch { return null; }
+  };
+  const items = rows.map((r) => ({
+    id: r.id, action: r.action, actor_user_id: r.actor_user_id,
+    before: safeParse(r.old_json), after: safeParse(r.new_json), ip: r.ip, created_at: r.created_at,
+  }));
+  return ok(c, { items });
 });
 
 // ---------------------------------------------------------------------------
@@ -177,6 +245,8 @@ const createSchema = z.object({
   description: z.string().trim().max(1000).nullable().optional(),
   party_type: z.string().trim().max(64).nullable().optional(),
   party_id: z.string().trim().max(128).nullable().optional(),
+  // Phiếu đảo (REV): link tới chứng từ gốc bị đảo (doc 45 §5.10 "lập bản đảo").
+  reversed_voucher_id: z.string().trim().max(128).nullable().optional(),
   lines: z.array(lineSchema).min(1),
 });
 
@@ -203,12 +273,13 @@ voucherRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
       .prepare(
         `INSERT INTO accounting_vouchers
            (id, company_id, voucher_type, voucher_no, posting_date, status, party_type, party_id,
-            total_debit, total_credit, remarks, created_by, created_at, updated_at)
-         VALUES (?,?,?, NULL, ?, 'draft', ?,?,?,?,?,?,?,?)`,
+            total_debit, total_credit, remarks, is_reversal, reversed_voucher_id, created_by, created_at, updated_at)
+         VALUES (?,?,?, NULL, ?, 'draft', ?,?,?,?,?,?,?,?,?,?)`,
       )
       .bind(
         id, companyId, body.voucher_type, postingDate, body.party_type ?? null, body.party_id ?? null,
-        totalDebit, totalCredit, body.description ?? null, user.id, now, now,
+        totalDebit, totalCredit, body.description ?? null,
+        body.voucher_type === "REV" ? 1 : 0, body.reversed_voucher_id ?? null, user.id, now, now,
       ),
   ];
   body.lines.forEach((l, i) => {
@@ -408,7 +479,7 @@ voucherRoutes.post("/:id/cancel", requirePermission(RESOURCE, "delete"), async (
     `SELECT ${VOUCHER_COLS} FROM accounting_vouchers WHERE id = ? AND company_id = ?`,
     id, companyId,
   );
-  const { voucher, reversal_entries } = await cancelVoucher(db, companyId, id, body.cancel_reason, user.id);
+  const { voucher, reversal_entries } = await cancelVoucher(db, companyId, id, body.cancel_reason, user.id, user.roles);
 
   await writeAudit(c.env.PLATFORM_DB, {
     action: "voucher.cancelled",

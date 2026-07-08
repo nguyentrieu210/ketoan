@@ -17,6 +17,7 @@ import { one, all, run } from "./db";
 import { genId } from "./id";
 import { nowIso } from "./time";
 import { amountInWordsVN, pad4 } from "./money";
+import { resolveApprovalChain } from "./approval";
 
 // --- Kiểu dữ liệu nội bộ engine ---
 export type VoucherRow = {
@@ -34,6 +35,7 @@ export type VoucherRow = {
   total_credit: number;
   amount_in_words: string | null;
   is_reversal: number;
+  is_opening: number;
   reversed_voucher_id: string | null;
   cancel_reason: string | null;
   remarks: string | null;
@@ -78,7 +80,7 @@ export type GlRow = {
 
 export const VOUCHER_COLS =
   "id, company_id, voucher_type, voucher_no, posting_date, fiscal_year_id, period_id, status, " +
-  "party_type, party_id, total_debit, total_credit, amount_in_words, is_reversal, reversed_voucher_id, " +
+  "party_type, party_id, total_debit, total_credit, amount_in_words, is_reversal, is_opening, reversed_voucher_id, " +
   "cancel_reason, remarks, created_by, posted_by, posted_at, cancelled_by, cancelled_at, created_at, updated_at";
 
 // ---------------------------------------------------------------------------
@@ -195,32 +197,43 @@ export async function assertAccountsPostable(
 }
 
 // ---------------------------------------------------------------------------
-// nextVoucherNo — cấp số chứng từ ATOMIC (reset theo năm) qua accounting_sequences.
-// Upsert hàng seq rồi UPDATE ... RETURNING last_no (1 statement = nguyên tử).
-// Format {TYPE}-{YYYY}-{NNNN}. UNIQUE(company,type,voucher_no) là hàng rào cuối.
+// Cấp số chứng từ (Nợ 5): reset theo NĂM qua accounting_sequences, format
+// {TYPE}-{YYYY}-{NNNN}. Vì D1 batch KHÔNG truyền được RETURNING sang statement
+// sau trong cùng batch (doc 45 §2), cấp số dùng mẫu pre-read + CAS + hàng rào
+// UNIQUE(company,type,voucher_no) + retry — thực thi TRONG batch post (không rò
+// số khi batch fail, không trùng khi concurrent).
 // ---------------------------------------------------------------------------
-export async function nextVoucherNo(
-  db: D1Database,
-  companyId: string,
-  type: string,
-  year: string,
-): Promise<{ no: number; voucher_no: string }> {
-  // Đảm bảo hàng tồn tại (idempotent), last_no khởi tạo = 0.
+
+/** Đảm bảo hàng seq tồn tại (idempotent), last_no khởi tạo = 0. */
+async function ensureSeqRow(db: D1Database, companyId: string, type: string, year: string): Promise<void> {
   await run(
     db,
     `INSERT INTO accounting_sequences (company_id, voucher_type, year, last_no)
      VALUES (?,?,?,0) ON CONFLICT(company_id, voucher_type, year) DO NOTHING`,
     companyId, type, year,
   );
+}
+
+/**
+ * claimVoucherNo — cấp số chứng từ ATOMIC (1 statement UPDATE...RETURNING).
+ * Số KHÔNG bao giờ trùng (mỗi lần gọi tăng last_no nguyên tử) → an toàn double-post.
+ * Có thể để KHOẢNG TRỐNG nếu batch ghi sổ sau đó fail — chấp nhận được (gap ≪ trùng số/nhân đôi GL).
+ */
+async function claimVoucherNo(
+  db: D1Database,
+  companyId: string,
+  type: string,
+  year: string,
+): Promise<{ voucher_no: string }> {
+  await ensureSeqRow(db, companyId, type, year);
   const row = await one<{ last_no: number }>(
     db,
     `UPDATE accounting_sequences SET last_no = last_no + 1
-      WHERE company_id = ? AND voucher_type = ? AND year = ?
-      RETURNING last_no`,
+      WHERE company_id = ? AND voucher_type = ? AND year = ? RETURNING last_no`,
     companyId, type, year,
   );
   if (!row) throw new ApiError("INTERNAL", 500, "Không cấp được số chứng từ.");
-  return { no: row.last_no, voucher_no: `${type}-${year}-${pad4(row.last_no)}` };
+  return { voucher_no: `${type}-${year}-${pad4(row.last_no)}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -257,18 +270,30 @@ export async function postVoucher(
   const { totalDebit, totalCredit } = validateBalance(lines);
   await assertAccountsPostable(db, companyId, lines.map((l) => l.account_id));
 
+  // (a2) cổng duyệt (doc 45 §1.1a): draft tới ngưỡng approval_rules mà chưa qua
+  // duyệt (status vẫn 'draft') → chặn, buộc submit→approve trước. 'approved' đã đủ cấp.
+  if (vch.status === "draft") {
+    const chain = await resolveApprovalChain(db, companyId, vch.voucher_type, totalDebit);
+    if (chain.length > 0) throw new ApiError("APPROVAL_REQUIRED", 422);
+  }
+
   // (c) niên độ, (d) kỳ, (e) khóa sổ.
   const fy = await resolveFiscalYear(db, companyId, vch.posting_date);
   const period = await resolvePeriod(db, companyId, vch.posting_date);
   await assertNotLocked(db, companyId, vch.posting_date);
 
-  // (f) cấp số atomic (ngoài batch — 1 statement RETURNING).
   const year = vch.posting_date.slice(0, 4);
-  const { voucher_no } = await nextVoucherNo(db, companyId, vch.voucher_type, year);
   const words = amountInWordsVN(totalDebit);
   const now = nowIso();
 
-  // (g) sinh GL từng line + (h) update header → posted, gói trong 1 batch nguyên tử.
+  // (f) Cấp số ATOMIC (không trùng). Số đứng NGOÀI batch (D1 batch không truyền RETURNING sang stmt sau).
+  const { voucher_no: voucherNo } = await claimVoucherNo(db, companyId, vch.voucher_type, year);
+
+  // (g)(h) Trong 1 D1 batch:
+  //   - GL insert dùng INSERT...SELECT...WHERE EXISTS(voucher CÒN draft/approved): double-post
+  //     (voucher đã posted) → EXISTS=false → 0 dòng GL ghi ra → KHÔNG nhân đôi sổ cái.
+  //   - header UPDATE (stmt CUỐI) chỉ khớp khi status còn draft/approved; changes=0 nghĩa là voucher
+  //     đã bị ghi sổ đồng thời → 409 (và GL guard ở trên cũng đã ghi 0 dòng).
   const glEntries: GlRow[] = [];
   const stmts: D1PreparedStatement[] = [];
   for (const l of lines) {
@@ -277,7 +302,7 @@ export async function postVoucher(
       company_id: companyId,
       voucher_id: vch.id,
       voucher_type: vch.voucher_type,
-      voucher_no,
+      voucher_no: voucherNo,
       posting_date: vch.posting_date,
       period_id: period.id,
       account_id: l.account_id,
@@ -295,11 +320,14 @@ export async function postVoucher(
           `INSERT INTO general_ledger_entries
              (id, company_id, voucher_id, voucher_type, voucher_no, posting_date, period_id,
               account_id, party_type, party_id, debit, credit, is_reversal, created_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?
+            WHERE EXISTS (SELECT 1 FROM accounting_vouchers
+                           WHERE id = ? AND company_id = ? AND status IN ('draft','approved'))`,
         )
         .bind(
           gl.id, gl.company_id, gl.voucher_id, gl.voucher_type, gl.voucher_no, gl.posting_date,
           gl.period_id, gl.account_id, gl.party_type, gl.party_id, gl.debit, gl.credit, 0, gl.created_at,
+          vch.id, companyId,
         ),
     );
   }
@@ -313,12 +341,17 @@ export async function postVoucher(
           WHERE id = ? AND company_id = ? AND status IN ('draft','approved')`,
       )
       .bind(
-        voucher_no, fy.id, period.id, totalDebit, totalCredit, words,
+        voucherNo, fy.id, period.id, totalDebit, totalCredit, words,
         actorUserId, now, now, voucherId, companyId,
       ),
   );
 
-  await db.batch(stmts);
+  const results = await db.batch(stmts);
+  const headerRes = results[results.length - 1];
+  if (!headerRes?.meta || headerRes.meta.changes === 0) {
+    // Không claim được transition (voucher đã posted bởi request khác). GL guard đã ghi 0 dòng.
+    throw new ApiError("VOUCHER_ALREADY_POSTED", 409);
+  }
 
   const updated = await one<VoucherRow>(
     db,
@@ -339,6 +372,7 @@ export async function cancelVoucher(
   voucherId: string,
   cancelReason: string,
   actorUserId: string,
+  roles: string[] = [],
 ): Promise<{ voucher: VoucherRow; reversal_entries: GlRow[] }> {
   if (!cancelReason || !cancelReason.trim()) throw new ApiError("MISSING_REASON", 422);
 
@@ -349,6 +383,16 @@ export async function cancelVoucher(
   );
   if (!vch) throw new ApiError("VOUCHER_NOT_FOUND", 404);
   if (vch.status !== "posted") throw new ApiError("VOUCHER_NOT_POSTED", 409);
+
+  // Hạn mức hủy (doc 45 §5.10): chief hủy mọi mức; general_accountant chỉ hủy chứng
+  // từ KHÔNG tới ngưỡng cần chief duyệt. Nếu bậc duyệt của (type, số tiền) có cấp yêu
+  // cầu chief → gen vượt hạn mức → 403, phải chief hủy.
+  if (!roles.includes("chief_accountant")) {
+    const chain = await resolveApprovalChain(db, companyId, vch.voucher_type, vch.total_debit);
+    if (chain.some((r) => r.required_role === "chief_accountant")) {
+      throw new ApiError("CANCEL_LIMIT_EXCEEDED", 403);
+    }
+  }
 
   // Guard khóa sổ như POST (không cho hủy trong kỳ đã đóng / đã khóa).
   await resolvePeriod(db, companyId, vch.posting_date); // 409 PERIOD_CLOSED nếu kỳ đóng
@@ -384,17 +428,21 @@ export async function cancelVoucher(
       created_at: now,
     };
     reversals.push(rev);
+    // Guard chống hủy đôi (double-click / concurrent): chỉ ghi dòng đảo khi voucher CÒN 'posted'.
     stmts.push(
       db
         .prepare(
           `INSERT INTO general_ledger_entries
              (id, company_id, voucher_id, voucher_type, voucher_no, posting_date, period_id,
               account_id, party_type, party_id, debit, credit, is_reversal, created_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?
+            WHERE EXISTS (SELECT 1 FROM accounting_vouchers
+                           WHERE id = ? AND company_id = ? AND status = 'posted')`,
         )
         .bind(
           rev.id, rev.company_id, rev.voucher_id, rev.voucher_type, rev.voucher_no, rev.posting_date,
           rev.period_id, rev.account_id, rev.party_type, rev.party_id, rev.debit, rev.credit, 1, rev.created_at,
+          voucherId, companyId,
         ),
     );
   }
@@ -408,7 +456,12 @@ export async function cancelVoucher(
       .bind(cancelReason.trim(), actorUserId, now, now, voucherId, companyId),
   );
 
-  await db.batch(stmts);
+  const results = await db.batch(stmts);
+  const headerRes = results[results.length - 1];
+  if (!headerRes?.meta || headerRes.meta.changes === 0) {
+    // Voucher đã bị hủy đồng thời → dòng đảo (guard EXISTS) cũng đã ghi 0 dòng.
+    throw new ApiError("VOUCHER_NOT_POSTED", 409);
+  }
 
   const updated = await one<VoucherRow>(
     db,

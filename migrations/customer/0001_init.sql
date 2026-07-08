@@ -137,6 +137,7 @@ CREATE TABLE IF NOT EXISTS accounting_vouchers (
   total_credit        INTEGER NOT NULL DEFAULT 0,        -- đồng VND
   amount_in_words     TEXT,                              -- sinh lúc POST
   is_reversal         INTEGER NOT NULL DEFAULT 0 CHECK(is_reversal IN (0,1)),  -- 1 = phiếu đảo
+  is_opening          INTEGER NOT NULL DEFAULT 0 CHECK(is_opening IN (0,1)),   -- 1 = bút toán số dư đầu kỳ
   reversed_voucher_id TEXT REFERENCES accounting_vouchers(id),  -- phiếu gốc bị đảo (tự tham chiếu)
   cancel_reason       TEXT,                              -- bắt buộc khi cancel
   remarks             TEXT,

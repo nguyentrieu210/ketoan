@@ -8,6 +8,8 @@ import { cn } from "@/lib/utils";
 import { PageHeader } from "@/components/kit/PageHeader";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Badge } from "@/components/ui/badge";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 type HubCardDef = {
   key: string;
@@ -80,6 +82,14 @@ export default function DanhMucHubPage() {
     queryFn: () => api.get<{ total: number }>("/parties", { limit: 1 }),
   });
 
+  // Quy tắc đánh số chứng từ (read-only) — doc 44 §C.1.
+  const seqQuery = useQuery({
+    queryKey: ["sequences", currentId],
+    enabled: !!currentId,
+    staleTime: 60_000,
+    queryFn: () => api.get<{ items: Array<{ voucher_type: string; label: string; prefix: string; next_no: number; format: string; preview: string }> }>("/sequences"),
+  });
+
   const cards: HubCardDef[] = [
     {
       key: "accounts",
@@ -118,6 +128,42 @@ export default function DanhMucHubPage() {
           <HubCard key={def.key} def={def} onOpen={() => navigate(def.to)} />
         ))}
       </div>
+
+      {/* Quy tắc đánh số chứng từ (doc 44 §C.1) — chỉ xem, cấp số thật khi ghi sổ. */}
+      <Card className="p-0">
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <h2 className="text-base font-semibold">Quy tắc đánh số chứng từ</h2>
+          <span className="text-xs text-muted-foreground">Số cấp tự động khi ghi sổ, reset theo năm</span>
+        </div>
+        {seqQuery.isLoading ? (
+          <div className="p-4"><Skeleton className="h-32 w-full" /></div>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-muted/40">
+                  <TableHead>Loại chứng từ</TableHead>
+                  <TableHead>Tiền tố</TableHead>
+                  <TableHead className="text-right">Số tiếp theo</TableHead>
+                  <TableHead>Định dạng</TableHead>
+                  <TableHead>Xem trước</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(seqQuery.data?.items ?? []).map((s) => (
+                  <TableRow key={s.voucher_type}>
+                    <TableCell className="font-medium">{s.label} <span className="text-muted-foreground">({s.voucher_type})</span></TableCell>
+                    <TableCell className="tabular-nums">{s.prefix}</TableCell>
+                    <TableCell className="text-right tabular-nums">{s.next_no}</TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground">{s.format}</TableCell>
+                    <TableCell><Badge variant="secondary" className="font-mono">{s.preview}</Badge></TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </Card>
 
       <p className="text-xs text-muted-foreground">
         Các danh mục khác (kho, khoản mục chi phí, bộ phận…) sẽ được bổ sung ở phase sau theo doc 44 §C.

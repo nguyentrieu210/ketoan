@@ -65,10 +65,109 @@ async function writeClosingLog(
   );
 }
 
+const pad2 = (n: number) => String(n).padStart(2, "0");
+/** Ngày cuối tháng m (1..12) của năm y (xử lý năm nhuận cho tháng 2). */
+function lastDay(y: number, m: number): number {
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+}
+
+/**
+ * Sinh khoảng kỳ theo ĐÚNG span niên độ [start,end] (hỗ trợ niên độ LỆCH năm dương lịch,
+ * vd 01/04..31/03). period_no = 1..N theo thứ tự niên độ. month = từng tháng; quarter = gộp 3 tháng.
+ */
+function buildPeriodSpans(
+  startDate: string,
+  endDate: string,
+  type: "month" | "quarter",
+): Array<{ no: number; start: string; end: string }> {
+  const months: Array<{ y: number; m: number }> = [];
+  let y = Number(startDate.slice(0, 4));
+  let m = Number(startDate.slice(5, 7));
+  const ey = Number(endDate.slice(0, 4));
+  const em = Number(endDate.slice(5, 7));
+  // Chặn vòng lặp vô hạn nếu dữ liệu xấu (tối đa 60 tháng).
+  for (let guard = 0; (y < ey || (y === ey && m <= em)) && guard < 60; guard++) {
+    months.push({ y, m });
+    m++;
+    if (m > 12) { m = 1; y++; }
+  }
+  if (type === "month") {
+    return months.map((mm, i) => ({
+      no: i + 1,
+      start: `${mm.y}-${pad2(mm.m)}-01`,
+      end: `${mm.y}-${pad2(mm.m)}-${pad2(lastDay(mm.y, mm.m))}`,
+    }));
+  }
+  const spans: Array<{ no: number; start: string; end: string }> = [];
+  for (let i = 0; i < months.length; i += 3) {
+    const g = months.slice(i, i + 3);
+    const first = g[0];
+    const last = g[g.length - 1];
+    spans.push({
+      no: spans.length + 1,
+      start: `${first.y}-${pad2(first.m)}-01`,
+      end: `${last.y}-${pad2(last.m)}-${pad2(lastDay(last.y, last.m))}`,
+    });
+  }
+  return spans;
+}
+
 export const periodRoutes = new Hono<AppEnv>();
 
 periodRoutes.use("*", authMiddleware);
 periodRoutes.use("*", resolveCompany);
+
+// ---------------------------------------------------------------------------
+// POST /generate — sinh kỳ tháng (12) hoặc quý (4) cho 1 niên độ. IDEMPOTENT
+// (bỏ qua kỳ đã có nhờ UNIQUE(company,fy,period_type,period_no)).
+// ---------------------------------------------------------------------------
+const generateSchema = z.object({
+  fiscal_year_id: z.string().min(1),
+  period_type: z.enum(["month", "quarter"]),
+});
+
+periodRoutes.post("/generate", requirePermission(RESOURCE, "create"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const body = await parseBody(c, generateSchema);
+
+  const fy = await one<{ id: string; start_date: string; end_date: string }>(
+    db, "SELECT id, start_date, end_date FROM fiscal_years WHERE id = ? AND company_id = ?", body.fiscal_year_id, companyId,
+  );
+  if (!fy) throw new ApiError("FISCAL_YEAR_NOT_FOUND", 404);
+
+  const existing = await all<{ period_no: number }>(
+    db,
+    "SELECT period_no FROM accounting_periods WHERE company_id = ? AND fiscal_year_id = ? AND period_type = ?",
+    companyId, body.fiscal_year_id, body.period_type,
+  );
+  const have = new Set(existing.map((r) => r.period_no));
+
+  const spans = buildPeriodSpans(fy.start_date, fy.end_date, body.period_type);
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [];
+  for (const s of spans) {
+    if (have.has(s.no)) continue;
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO accounting_periods
+             (id, company_id, fiscal_year_id, period_type, period_no, start_date, end_date, status, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?, 'open', ?, ?)`,
+        )
+        .bind(genId("prd"), companyId, body.fiscal_year_id, body.period_type, s.no, s.start, s.end, now, now),
+    );
+  }
+  if (stmts.length > 0) await db.batch(stmts);
+
+  const items = await all<PeriodRow>(
+    db,
+    `SELECT ${SELECT_COLS} FROM accounting_periods WHERE company_id = ? AND fiscal_year_id = ? AND period_type = ? ORDER BY period_no ASC`,
+    companyId, body.fiscal_year_id, body.period_type,
+  );
+  return ok(c, { items, created: stmts.length });
+});
 
 // ---------------------------------------------------------------------------
 // GET / — danh sách kỳ theo company (+ lọc fiscal_year_id/period_type/status).

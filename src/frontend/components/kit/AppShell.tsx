@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { PanelLeftClose, PanelLeft, Search, LogOut, Calculator, ChevronDown } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { PanelLeftClose, PanelLeft, Search, LogOut, Calculator, ChevronDown, Bell, CalendarRange } from "lucide-react";
 import { api } from "@/lib/apiClient";
 import { useAuthStore } from "@/stores/auth";
 import { useCompanyStore } from "@/stores/company";
 import { useCompanies } from "@/hooks/useCompanies";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { visibleNav } from "./nav";
 import { ThemeToggle } from "./ThemeToggle";
@@ -20,6 +22,7 @@ export function AppShell() {
   const user = useAuthStore((s) => s.user);
   const navigate = useNavigate();
   const resetCompany = useCompanyStore((s) => s.reset);
+  const currentId = useCompanyStore((s) => s.currentId);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem(SIDEBAR_KEY) === "1"; } catch { return false; }
   });
@@ -29,6 +32,16 @@ export function AppShell() {
 
   // Bootstrap: nạp công ty user được gán (tự chọn công ty hiện hành).
   useCompanies();
+
+  // Năm tài chính hiện hành (hiển thị ở topbar — doc 44 §A.3).
+  const fyQuery = useQuery({
+    queryKey: ["fiscal-years", currentId],
+    enabled: !!currentId,
+    staleTime: 120_000,
+    queryFn: () => api.get<{ items: Array<{ id: string; code: string; status: string }> }>("/fiscal-years"),
+  });
+  const fiscalYears = fyQuery.data?.items ?? [];
+  const currentFy = fiscalYears[0];
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -124,6 +137,28 @@ export function AppShell() {
             <Calculator className="size-5 text-primary" />
           </span>
           <CompanySwitcher />
+          {/* Năm tài chính hiện hành (chọn năm — doc 44 §A.3) */}
+          {currentFy && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="sm" className="hidden gap-1.5 sm:inline-flex">
+                  <CalendarRange className="size-4 opacity-70" />
+                  <span className="text-sm font-medium">Niên độ {currentFy.code}</span>
+                  <ChevronDown className="size-3.5 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-52">
+                <DropdownMenuLabel>Năm tài chính</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {fiscalYears.map((fy) => (
+                  <DropdownMenuItem key={fy.id} className="justify-between">
+                    Niên độ {fy.code}
+                    {fy.status === "closed" && <Badge variant="secondary" className="text-[10px]">đã đóng</Badge>}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <button
             onClick={() => setCmdOpen(true)}
             className="ml-auto hidden items-center gap-2 rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-muted-foreground hover:bg-accent/40 sm:flex"
@@ -131,6 +166,19 @@ export function AppShell() {
             <Search className="size-4" /> Tìm nhanh <kbd className="ml-2 rounded border border-border px-1 text-[10px]">Ctrl K</kbd>
           </button>
           <div className="ml-auto flex items-center gap-1 sm:ml-0">
+            {/* Chuông thông báo (in-app) — khung, doc 44 §A.3 */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" className="relative">
+                  <Bell className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-64">
+                <DropdownMenuLabel>Thông báo</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <div className="px-2 py-6 text-center text-sm text-muted-foreground">Chưa có thông báo mới.</div>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <ThemeToggle />
             {userMenu}
           </div>
