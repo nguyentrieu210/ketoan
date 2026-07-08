@@ -60,6 +60,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // --- Đối tượng (KH/NCC/NV) ---
   PARTY_NOT_FOUND: "Không tìm thấy đối tượng.",
   PARTY_IN_USE: "Đối tượng đã phát sinh chứng từ, không thể xóa.",
+  // --- Hóa đơn bán/mua + thuế GTGT ---
+  INVOICE_NOT_FOUND: "Không tìm thấy hóa đơn.",
+  INVOICE_NOT_DRAFT: "Chỉ sửa/xóa được hóa đơn ở trạng thái nháp.",
+  INVOICE_ALREADY_POSTED: "Hóa đơn đã ghi sổ (hoặc đã hủy), không thể ghi sổ lại.",
+  INVOICE_NOT_POSTED: "Chỉ hủy được hóa đơn đã ghi sổ.",
+  CONTROL_ACCOUNT_NOT_FOUND: "Chưa có tài khoản công nợ (131/331) để hạch toán hóa đơn.",
+  TAX_ACCOUNT_NOT_FOUND: "Chưa có tài khoản thuế GTGT (3331/133) để hạch toán.",
+  NOTHING_TO_SETTLE: "Không có số thuế GTGT để kết chuyển kỳ này.",
   // --- Kết chuyển lãi lỗ (period allocation) ---
   TARGET_ACCOUNT_NOT_FOUND: "Không tìm thấy tài khoản kết chuyển (911/4212) để hạch toán.",
   PERIOD_ALREADY_ALLOCATED: "Kỳ này đã kết chuyển lãi lỗ (đã có chứng từ PA ghi sổ).",

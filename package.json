@@ -11,12 +11,14 @@
     "preview": "vite preview --host 127.0.0.1",
     "check": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.worker.json",
     "verify": "node scripts/verify.mjs",
+    "test:invoices": "node scripts/smoke-invoices.mjs",
     "deploy:staging": "vite build && wrangler deploy -c wrangler.staging.toml",
     "deploy:production": "vite build && wrangler deploy -c wrangler.toml",
     "db:platform:migrate": "wrangler d1 execute ketoan-platform --local --file=./migrations/platform/0001_init.sql",
-    "db:customer:migrate": "wrangler d1 execute ketoan-customer --local --file=./migrations/customer/0001_init.sql && wrangler d1 execute ketoan-customer --local --file=./migrations/customer/0002_parties.sql && wrangler d1 execute ketoan-customer --local --file=./migrations/customer/0003_fstemplate.sql",
+    "db:customer:migrate": "wrangler d1 execute ketoan-customer --local --file=./migrations/customer/0001_init.sql && wrangler d1 execute ketoan-customer --local --file=./migrations/customer/0002_parties.sql && wrangler d1 execute ketoan-customer --local --file=./migrations/customer/0003_fstemplate.sql && wrangler d1 execute ketoan-customer --local --file=./migrations/customer/0004_invoices.sql",
     "db:migrate": "npm run db:platform:migrate && npm run db:customer:migrate",
-    "db:migrate:remote": "wrangler d1 execute ketoan-platform --remote --file=./migrations/platform/0001_init.sql && wrangler d1 execute ketoan-customer --remote --file=./migrations/customer/0001_init.sql && wrangler d1 execute ketoan-customer --remote --file=./migrations/customer/0002_parties.sql && wrangler d1 execute ketoan-customer --remote --file=./migrations/customer/0003_fstemplate.sql",
+    "db:migrate:remote": "wrangler d1 execute ketoan-platform --remote --file=./migrations/platform/0001_init.sql && wrangler d1 execute ketoan-customer --remote --file=./migrations/customer/0001_init.sql && wrangler d1 execute ketoan-customer --remote --file=./migrations/customer/0002_parties.sql && wrangler d1 execute ketoan-customer --remote --file=./migrations/customer/0003_fstemplate.sql && wrangler d1 execute ketoan-customer --remote --file=./migrations/customer/0004_invoices.sql",
+    "db:migrate:0004:remote": "wrangler d1 execute ketoan-customer --remote --file=./migrations/customer/0004_invoices.sql",
     "db:backup:remote": "wrangler d1 export ketoan-customer --remote --output backup-customer.sql"
   },
   "dependencies": {

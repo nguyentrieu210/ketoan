@@ -17,6 +17,8 @@ import { reportRoutes, financialStatementsRoutes } from "./routes/reports";
 import { dashboardRoutes } from "./routes/dashboard";
 import { sequenceRoutes } from "./routes/sequences";
 import { openingRoutes } from "./routes/opening";
+import { invoiceRoutes } from "./routes/invoices";
+import { taxRoutes } from "./routes/tax";
 
 const app = new Hono<AppEnv>();
 
@@ -52,6 +54,8 @@ app.route("/api/period-allocation", allocationRoutes);
 app.route("/api/approval-rules", approvalRuleRoutes);
 app.route("/api/sequences", sequenceRoutes);
 app.route("/api/opening", openingRoutes);
+app.route("/api/invoices", invoiceRoutes);
+app.route("/api/tax", taxRoutes);
 app.route("/api/reports", reportRoutes);
 app.route("/api/financial-statements", financialStatementsRoutes);
 app.route("/api/dashboard", dashboardRoutes);
