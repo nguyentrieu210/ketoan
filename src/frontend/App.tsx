@@ -25,6 +25,7 @@ import ThuePage from "@/screens/ThuePage";
 import CongNoPage from "@/screens/CongNoPage";
 import SoSachPage from "@/screens/SoSachPage";
 import PrepaidPage from "@/screens/PrepaidPage";
+import AssetsPage from "@/screens/AssetsPage";
 
 export default function App() {
   const { user, ready } = useCurrentUser();
@@ -57,6 +58,7 @@ export default function App() {
         <Route path="/cong-no" element={<CongNoPage />} />
         <Route path="/so-sach" element={<SoSachPage />} />
         <Route path="/cong-cu-dung-cu" element={<PrepaidPage />} />
+        <Route path="/tai-san-co-dinh" element={<AssetsPage />} />
         <Route path="/ket-chuyen" element={<AllocationPage />} />
         <Route path="/ky-ke-toan" element={<PeriodsPage />} />
         <Route path="/so-du-ban-dau" element={<OpeningBalancePage />} />

@@ -73,6 +73,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PREPAID_NOT_ACTIVE: "Thẻ đã phân bổ xong hoặc đã hủy.",
   PREPAID_FULLY_ALLOCATED: "Đã phân bổ hết các kỳ.",
   PREPAID_ACCOUNT_NOT_FOUND: "Chưa có tài khoản 242 (chi phí trả trước).",
+  // --- Tài sản cố định (211/214) ---
+  ASSET_NOT_FOUND: "Không tìm thấy tài sản cố định.",
+  ASSET_NOT_ACTIVE: "TSCĐ đã khấu hao xong hoặc đã thanh lý.",
+  ASSET_FULLY_DEPRECIATED: "Tài sản đã khấu hao hết.",
+  ASSET_ACCOUNT_NOT_FOUND: "Chưa có tài khoản 211 / 214 để hạch toán TSCĐ.",
   // --- Kết chuyển lãi lỗ (period allocation) ---
   TARGET_ACCOUNT_NOT_FOUND: "Không tìm thấy tài khoản kết chuyển (911/4212) để hạch toán.",
   PERIOD_ALREADY_ALLOCATED: "Kỳ này đã kết chuyển lãi lỗ (đã có chứng từ PA ghi sổ).",
