@@ -24,6 +24,7 @@ import { bookRoutes } from "./routes/books";
 import { prepaidRoutes } from "./routes/prepaid";
 import { assetRoutes } from "./routes/assets";
 import { inventoryRoutes } from "./routes/inventory";
+import { advanceRoutes } from "./routes/advances";
 
 const app = new Hono<AppEnv>();
 
@@ -66,6 +67,7 @@ app.route("/api/books", bookRoutes);
 app.route("/api/prepaid", prepaidRoutes);
 app.route("/api/assets", assetRoutes);
 app.route("/api/inventory", inventoryRoutes);
+app.route("/api/advances", advanceRoutes);
 app.route("/api/reports", reportRoutes);
 app.route("/api/financial-statements", financialStatementsRoutes);
 app.route("/api/dashboard", dashboardRoutes);

@@ -82,6 +82,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ITEM_NOT_FOUND: "Không tìm thấy hàng hóa / vật tư.",
   INSUFFICIENT_STOCK: "Tồn kho không đủ để xuất.",
   INVENTORY_ACCOUNT_NOT_FOUND: "Chưa có tài khoản kho (156/152) hoặc giá vốn (632).",
+  // --- Tạm ứng nhân viên (141) ---
+  ADVANCE_NOT_FOUND: "Không tìm thấy phiếu tạm ứng.",
+  ADVANCE_NOT_OUTSTANDING: "Phiếu tạm ứng đã tất toán hoặc đã hủy.",
+  ADVANCE_OVER_SETTLE: "Số quyết toán vượt quá số dư tạm ứng còn lại.",
+  ADVANCE_ACCOUNT_NOT_FOUND: "Chưa có tài khoản 141 (tạm ứng).",
   // --- Kết chuyển lãi lỗ (period allocation) ---
   TARGET_ACCOUNT_NOT_FOUND: "Không tìm thấy tài khoản kết chuyển (911/4212) để hạch toán.",
   PERIOD_ALREADY_ALLOCATED: "Kỳ này đã kết chuyển lãi lỗ (đã có chứng từ PA ghi sổ).",
