@@ -15,14 +15,19 @@ import { DependentFormDialog, emptyDependent, type Dependent } from "@/component
  * child table employee_dependents (PUT /parties/:id/dependents).
  * ========================================================================== */
 
+// Loại hợp đồng theo cách MISA phân loại thuế TNCN (cư trú / không cư trú, ≥3 tháng...).
 const CONTRACT_TYPES = [
-  { value: "labor", label: "Hợp đồng lao động" },
-  { value: "probation", label: "Thử việc" },
-  { value: "piecework", label: "Khoán việc" },
-  { value: "collaborator", label: "Cộng tác viên" },
-  { value: "other", label: "Khác" },
+  { value: "resident_3m", label: "Cư trú và có HĐLĐ từ 3 tháng trở lên" },
+  { value: "resident_under_3m", label: "Cư trú và có HĐLĐ dưới 3 tháng" },
+  { value: "resident_no_contract", label: "Cư trú và không có HĐLĐ (thời vụ, khoán)" },
+  { value: "non_resident", label: "Cá nhân không cư trú" },
 ];
+const DOC_TYPE_LABELS: Record<string, string> = { cccd: "CCCD", cmnd: "CMND", passport: "Hộ chiếu", birth_cert: "Giấy khai sinh" };
 const toInt = (s: string) => { const n = Math.round(Number(String(s ?? "").replace(/[^\d]/g, ""))); return Number.isFinite(n) && n > 0 ? n : null; };
+
+// Tài khoản ngân hàng NV (lưới nhiều dòng) — child table employee_bank_accounts.
+type BankAcct = { account_number: string; bank_id: string; branch: string; province: string };
+const emptyBankAcct = (): BankAcct => ({ account_number: "", bank_id: "", branch: "", province: "" });
 
 type EmpForm = {
   is_customer: boolean; is_supplier: boolean;
@@ -45,7 +50,7 @@ function initFrom(p?: PartyLite | null): EmpForm {
     address: p?.address ?? "", email: p?.email ?? "", phone: p?.phone ?? "", landline: s("landline"),
     base_salary: s("base_salary"), salary_coefficient: s("salary_coefficient"), insurance_salary: s("insurance_salary"),
     allowance: s("allowance"), personal_tax_code: s("personal_tax_code"), dependents_count: s("dependents_count"),
-    contract_type: s("contract_type") || "labor", bank_account: s("bank_account"), bank_id: s("bank_id"), bank_branch: s("bank_branch"),
+    contract_type: s("contract_type"), bank_account: s("bank_account"), bank_id: s("bank_id"), bank_branch: s("bank_branch"),
   };
 }
 
@@ -60,6 +65,7 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
   const currentId = useCompanyStore((s) => s.currentId);
   const [f, setF] = useState<EmpForm>(() => initFrom(party));
   const [deps, setDeps] = useState<Dependent[]>([]);
+  const [bankAccts, setBankAccts] = useState<BankAcct[]>([]); // lưới TK ngân hàng nhiều dòng
   const [depForm, setDepForm] = useState<{ index: number | null } | null>(null); // modal người phụ thuộc
   const [tab, setTab] = useState<"contact" | "salary" | "bank" | "dependents">("contact");
   const [busy, setBusy] = useState(false);
@@ -68,7 +74,7 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
   const depts = useQuery({ queryKey: ["departments", currentId], enabled: !!currentId, retry: false, queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/departments", { status: "active", limit: 500 }) });
   const banks = useQuery({ queryKey: ["banks", currentId], enabled: !!currentId, retry: false, queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/banks", { status: "active", limit: 500 }) });
 
-  // Nạp người phụ thuộc khi sửa.
+  // Nạp người phụ thuộc + tài khoản ngân hàng khi sửa.
   useEffect(() => {
     if (mode === "edit" && party?.id) {
       api.get<{ items: Array<Record<string, string | null>> }>(`/parties/${party.id}/dependents`)
@@ -78,14 +84,20 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
           for (const k of Object.keys(base) as (keyof Dependent)[]) out[k] = d[k] ?? base[k];
           return out;
         }))).catch(() => {});
+      api.get<{ items: Array<Record<string, string | null>> }>(`/parties/${party.id}/bank-accounts`)
+        .then((r) => setBankAccts(r.items.map((b) => ({
+          account_number: b.account_number ?? "", bank_id: b.bank_id ?? "", branch: b.branch ?? "", province: b.province ?? "",
+        })))).catch(() => {});
     }
   }, [mode, party?.id]);
 
   async function doSave(addNew: boolean) {
     if (!f.code.trim()) { setTab("contact"); return toast.error("Chưa nhập mã nhân viên."); }
     if (!f.name.trim()) return toast.error("Chưa nhập tên nhân viên.");
+    if (!f.contract_type) { setTab("salary"); return toast.error("Chưa chọn loại hợp đồng (bắt buộc để tính thuế TNCN)."); }
     setBusy(true);
     const filledDeps = deps.filter((d) => d.full_name.trim());
+    const filledBanks = bankAccts.filter((b) => b.account_number.trim() || b.bank_id);
     const payload: Record<string, unknown> = {
       party_type: "employee", code: f.code.trim(), name: f.name.trim(),
       birth_date: f.birth_date || null, gender: f.gender || null, department_id: f.department_id || null,
@@ -96,7 +108,6 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
       base_salary: toInt(f.base_salary), salary_coefficient: toInt(f.salary_coefficient), insurance_salary: toInt(f.insurance_salary),
       allowance: toInt(f.allowance), personal_tax_code: f.personal_tax_code.trim() || null,
       dependents_count: filledDeps.length || toInt(f.dependents_count) || null, contract_type: f.contract_type || null,
-      bank_account: f.bank_account.trim() || null, bank_id: f.bank_id || null, bank_branch: f.bank_branch.trim() || null,
       is_customer: f.is_customer ? 1 : 0, is_supplier: f.is_supplier ? 1 : 0,
     };
     try {
@@ -111,8 +122,13 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
         birth_book_no: d.birth_book_no || null, birth_country: d.birth_country || null,
         birth_province: d.birth_province || null, birth_district: d.birth_district || null, birth_ward: d.birth_ward || null,
       })) }).catch(() => {});
+      // Lưu tài khoản ngân hàng (thay toàn bộ) — dòng đầu tự sync lên parties.bank_account.
+      await api.put(`/parties/${res.item.id}/bank-accounts`, { items: filledBanks.map((b) => ({
+        account_number: b.account_number.trim() || null, bank_id: b.bank_id || null,
+        branch: b.branch.trim() || null, province: b.province.trim() || null,
+      })) }).catch(() => {});
       toast.success(mode === "edit" ? "Đã cập nhật nhân viên." : "Đã tạo nhân viên.");
-      if (addNew) { setF(initFrom(null)); setDeps([]); setTab("contact"); onSaved(res.item, true); }
+      if (addNew) { setF(initFrom(null)); setDeps([]); setBankAccts([]); setTab("contact"); onSaved(res.item, true); }
       else onSaved(res.item, false);
     } catch (e) {
       toast.error(e instanceof ApiError ? (e.code === "UNIQUE_CONFLICT" ? "Mã nhân viên đã tồn tại." : e.message) : "Không lưu được nhân viên.");
@@ -189,40 +205,68 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
             <div><label style={lb}>Lương đóng bảo hiểm</label><input value={f.insurance_salary} onChange={(e) => set({ insurance_salary: e.target.value })} placeholder="0" style={fiNum} /></div>
             <div><label style={lb}>Phụ cấp</label><input value={f.allowance} onChange={(e) => set({ allowance: e.target.value })} placeholder="0" style={fiNum} /></div>
             <div><label style={lb}>Mã số thuế cá nhân (TNCN)</label><input value={f.personal_tax_code} onChange={(e) => set({ personal_tax_code: e.target.value })} style={{ ...fi, fontVariantNumeric: "tabular-nums" }} /></div>
-            <div><label style={lb}>Loại hợp đồng</label><select value={f.contract_type} onChange={(e) => set({ contract_type: e.target.value })} style={fi}>{CONTRACT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select></div>
+            <div><label style={lb}>Loại hợp đồng <span style={req}>*</span></label><select value={f.contract_type} onChange={(e) => set({ contract_type: e.target.value })} style={fi}><option value="">— Chọn —</option>{CONTRACT_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select></div>
             <div><label style={lb}>Số người phụ thuộc</label><input value={deps.filter((d) => d.full_name.trim()).length ? String(deps.filter((d) => d.full_name.trim()).length) : f.dependents_count} onChange={(e) => set({ dependents_count: e.target.value })} disabled={deps.some((d) => d.full_name.trim())} title={deps.some((d) => d.full_name.trim()) ? "Tự đếm theo tab Người phụ thuộc" : ""} style={fiNum} /></div>
           </div>
         )}
 
-        {tab === "bank" && (
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <div><label style={lb}>Số tài khoản</label><input value={f.bank_account} onChange={(e) => set({ bank_account: e.target.value })} style={{ ...fi, fontVariantNumeric: "tabular-nums" }} /></div>
-            <div><label style={lb}>Ngân hàng</label><select value={f.bank_id} onChange={(e) => set({ bank_id: e.target.value })} style={fi}><option value="">— Chọn —</option>{(banks.data?.items ?? []).map((b) => <option key={b.id} value={b.id}>{b.code} - {b.name}</option>)}</select></div>
-            <div><label style={lb}>Chi nhánh</label><input value={f.bank_branch} onChange={(e) => set({ bank_branch: e.target.value })} style={fi} /></div>
-            <div><label style={lb}>Chủ tài khoản</label><input value={f.name} disabled style={{ ...fi, opacity: 0.7 }} /></div>
-          </div>
-        )}
+        {tab === "bank" && (() => {
+          const gh: CSSProperties = { padding: "7px 8px", background: "var(--tk-surface2)", borderBottom: "1px solid var(--tk-border)", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap" };
+          const gtd: CSSProperties = { padding: "4px 6px", borderBottom: "1px solid var(--tk-border)" };
+          const gi: CSSProperties = { width: "100%", height: 30, border: "1px solid transparent", borderRadius: 6, padding: "0 7px", fontSize: "12.5px", fontFamily: "inherit", background: "transparent", color: "var(--tk-text)", outline: "none" };
+          const setBank = (i: number, patch: Partial<BankAcct>) => setBankAccts((arr) => arr.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+          return (
+            <div>
+              <div style={{ border: "1px solid var(--tk-border)", borderRadius: 8, overflow: "hidden" }}>
+                <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0 }}>
+                  <thead><tr>
+                    {["Số tài khoản", "Tên ngân hàng", "Chi nhánh", "Tỉnh/TP của ngân hàng", ""].map((h, i) => <th key={i} style={i === 4 ? { ...gh, width: 40 } : gh}>{h}</th>)}
+                  </tr></thead>
+                  <tbody>
+                    {bankAccts.length === 0 && <tr><td colSpan={5} style={{ padding: 22, textAlign: "center", color: "var(--tk-faint)", fontSize: "12px" }}>Chưa có tài khoản ngân hàng.</td></tr>}
+                    {bankAccts.map((b, i) => (
+                      <tr key={i}>
+                        <td style={gtd}><input value={b.account_number} onChange={(e) => setBank(i, { account_number: e.target.value })} style={{ ...gi, fontVariantNumeric: "tabular-nums" }} /></td>
+                        <td style={gtd}><select value={b.bank_id} onChange={(e) => setBank(i, { bank_id: e.target.value })} style={gi}><option value="">— Chọn —</option>{(banks.data?.items ?? []).map((bk) => <option key={bk.id} value={bk.id}>{bk.code} - {bk.name}</option>)}</select></td>
+                        <td style={gtd}><input value={b.branch} onChange={(e) => setBank(i, { branch: e.target.value })} style={gi} /></td>
+                        <td style={gtd}><input value={b.province} onChange={(e) => setBank(i, { province: e.target.value })} style={gi} /></td>
+                        <td style={{ ...gtd, textAlign: "center" }}><button type="button" onClick={() => setBankAccts((arr) => arr.filter((_, j) => j !== i))} style={{ width: 24, height: 24, border: "none", borderRadius: 5, background: "transparent", color: "var(--tk-faint)", cursor: "pointer", fontSize: 15 }}>×</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                <button type="button" onClick={() => setBankAccts((arr) => [...arr, emptyBankAcct()])} style={{ display: "flex", alignItems: "center", gap: 6, height: 30, padding: "0 12px", border: "1px dashed var(--tk-border2)", borderRadius: 7, background: "transparent", color: "var(--tk-primary)", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>+ Thêm dòng</button>
+                {bankAccts.length > 0 && <button type="button" onClick={() => setBankAccts([])} style={{ height: 30, padding: "0 12px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer", fontFamily: "inherit" }}>Xóa tất cả</button>}
+              </div>
+              <div style={{ marginTop: 8, fontSize: "11px", color: "var(--tk-faint)" }}>Tài khoản đầu tiên được dùng làm mặc định khi chi lương/thanh toán.</div>
+            </div>
+          );
+        })()}
 
         {tab === "dependents" && (
           <div>
-            <div style={{ border: "1px solid var(--tk-border)", borderRadius: 8, overflow: "hidden" }}>
-              <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12.5px" }}>
+            <div style={{ border: "1px solid var(--tk-border)", borderRadius: 8, overflow: "auto" }}>
+              <table style={{ width: "100%", minWidth: 640, borderCollapse: "separate", borderSpacing: 0, fontSize: "12.5px" }}>
                 <thead><tr>
-                  {["Họ và tên", "Quan hệ", "MST", "Ngày sinh", "Giảm trừ", ""].map((h, i) => (
+                  {["Họ và tên", "Quan hệ", "Ngày sinh", "Mã số thuế", "Loại giấy tờ", "Số giấy tờ", "Bắt đầu tính giảm trừ", ""].map((h, i) => (
                     <th key={i} style={{ padding: "7px 10px", background: "var(--tk-surface2)", borderBottom: "1px solid var(--tk-border)", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap" }}>{h}</th>
                   ))}
                 </tr></thead>
                 <tbody>
-                  {deps.length === 0 && <tr><td colSpan={6} style={{ padding: 22, textAlign: "center", color: "var(--tk-faint)", fontSize: "12px" }}>Chưa có người phụ thuộc.</td></tr>}
+                  {deps.length === 0 && <tr><td colSpan={8} style={{ padding: 22, textAlign: "center", color: "var(--tk-faint)", fontSize: "12px" }}>Không có người phụ thuộc.</td></tr>}
                   {deps.map((d, i) => {
-                    const td: CSSProperties = { padding: "8px 10px", borderBottom: "1px solid var(--tk-border)" };
+                    const td: CSSProperties = { padding: "8px 10px", borderBottom: "1px solid var(--tk-border)", whiteSpace: "nowrap" };
                     const ym = (s: string) => { const [y, m] = (s || "").split("-"); return m ? `${m}/${y}` : "—"; };
                     return (
                       <tr key={i} className="tk-hv2" style={{ cursor: "pointer" }} onClick={() => setDepForm({ index: i })}>
                         <td style={{ ...td, fontWeight: 500 }}>{d.full_name || "(chưa đặt tên)"}</td>
                         <td style={{ ...td, color: "var(--tk-muted)" }}>{d.relationship || "—"}</td>
-                        <td style={{ ...td, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums" }}>{d.tax_code || "—"}</td>
                         <td style={{ ...td, color: "var(--tk-muted)" }}>{d.birth_date || "—"}</td>
+                        <td style={{ ...td, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums" }}>{d.tax_code || "—"}</td>
+                        <td style={{ ...td, color: "var(--tk-muted)" }}>{d.document_type ? (DOC_TYPE_LABELS[d.document_type] ?? d.document_type) : "—"}</td>
+                        <td style={{ ...td, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums" }}>{d.document_number || "—"}</td>
                         <td style={{ ...td, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums" }}>{ym(d.deduction_from)}{d.deduction_to ? ` → ${ym(d.deduction_to)}` : ""}</td>
                         <td style={{ ...td, textAlign: "center" }} onClick={(e) => e.stopPropagation()}><button type="button" onClick={() => setDeps((arr) => arr.filter((_, j) => j !== i))} style={{ width: 24, height: 24, border: "none", borderRadius: 5, background: "transparent", color: "var(--tk-faint)", cursor: "pointer", fontSize: 15 }}>×</button></td>
                       </tr>
@@ -231,7 +275,10 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
                 </tbody>
               </table>
             </div>
-            <button type="button" onClick={() => setDepForm({ index: null })} style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 6, height: 30, padding: "0 12px", border: "1px dashed var(--tk-border2)", borderRadius: 7, background: "transparent", color: "var(--tk-primary)", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>+ Thêm người phụ thuộc</button>
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              <button type="button" onClick={() => setDepForm({ index: null })} style={{ display: "flex", alignItems: "center", gap: 6, height: 30, padding: "0 12px", border: "1px dashed var(--tk-border2)", borderRadius: 7, background: "transparent", color: "var(--tk-primary)", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>+ Thêm người phụ thuộc</button>
+              {deps.length > 0 && <button type="button" onClick={() => setDeps([])} style={{ height: 30, padding: "0 12px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer", fontFamily: "inherit" }}>Xóa tất cả</button>}
+            </div>
             <div style={{ marginTop: 8, fontSize: "11px", color: "var(--tk-faint)" }}>Số người phụ thuộc dùng để giảm trừ gia cảnh khi tính thuế TNCN.</div>
           </div>
         )}

@@ -453,3 +453,57 @@ partyRoutes.put("/:id/dependents", requirePermission(RESOURCE, "update"), async 
   await db.batch(stmts);
   return ok(c, { count: body.items.length });
 });
+
+// ---------------------------------------------------------------------------
+// Tài khoản ngân hàng của nhân viên (child table employee_bank_accounts) — LƯỚI
+// NHIỀU DÒNG 1:1 MISA. GET /:id/bank-accounts · PUT /:id/bank-accounts (thay toàn bộ).
+// Dòng đầu tiên đồng bộ ngược lên parties.bank_account/bank_id/bank_branch (backward-compat).
+// ---------------------------------------------------------------------------
+const BANK_COLS = ["account_number", "bank_id", "branch", "province"] as const;
+
+partyRoutes.get("/:id/bank-accounts", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const rows = await all(
+    db,
+    `SELECT id, ${BANK_COLS.join(", ")} FROM employee_bank_accounts WHERE company_id = ? AND employee_id = ? ORDER BY created_at ASC`,
+    companyId, c.req.param("id"),
+  );
+  return ok(c, { items: rows });
+});
+
+const bankAccountSchema = z.object({
+  account_number: z.string().trim().max(64).nullable().optional(),
+  bank_id: z.string().trim().max(64).nullable().optional(),
+  branch: z.string().trim().max(255).nullable().optional(),
+  province: z.string().trim().max(128).nullable().optional(),
+});
+const bankAccountsSchema = z.object({ items: z.array(bankAccountSchema).max(20) });
+
+partyRoutes.put("/:id/bank-accounts", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const employeeId = c.req.param("id");
+  const emp = await one<{ id: string }>(db, "SELECT id FROM parties WHERE id = ? AND company_id = ? AND deleted_at IS NULL", employeeId, companyId);
+  if (!emp) throw new ApiError("PARTY_NOT_FOUND", 404);
+  const body = await parseBody(c, bankAccountsSchema);
+  const now = nowIso();
+  const stmts = [db.prepare("DELETE FROM employee_bank_accounts WHERE company_id = ? AND employee_id = ?").bind(companyId, employeeId)];
+  for (const b of body.items) {
+    const rec = b as Record<string, unknown>;
+    stmts.push(
+      db.prepare(
+        `INSERT INTO employee_bank_accounts (id, company_id, employee_id, ${BANK_COLS.join(", ")}, created_at, updated_at)
+         VALUES (?,?,?,${BANK_COLS.map(() => "?").join(",")},?,?)`,
+      ).bind(genId("ebank"), companyId, employeeId, ...BANK_COLS.map((k) => rec[k] ?? null), now, now),
+    );
+  }
+  // Đồng bộ dòng đầu lên parties (backward-compat: payroll/chứng từ đọc bank_account đơn).
+  const first = body.items[0];
+  stmts.push(
+    db.prepare("UPDATE parties SET bank_account = ?, bank_id = ?, bank_branch = ?, updated_at = ? WHERE id = ? AND company_id = ?")
+      .bind(first?.account_number ?? null, first?.bank_id ?? null, first?.branch ?? null, now, employeeId, companyId),
+  );
+  await db.batch(stmts);
+  return ok(c, { count: body.items.length });
+});
