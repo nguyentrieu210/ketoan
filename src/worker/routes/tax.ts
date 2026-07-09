@@ -301,7 +301,20 @@ taxRoutes.get("/tncn/finalization", requirePermission(RESOURCE, "view"), async (
   return ok(c, { year: q.year, tax_withheld: t.credit, tax_paid: t.debit, tax_payable: withheld });
 });
 
-// POST /payment — Giấy nộp tiền thuế: Nợ <TK thuế phải nộp 333x> / Có <nguồn 111/112>.
+// GET /tncn/withholding?year=&month= — Khấu trừ thuế TNCN tháng/quý (05/KK-TNCN, rút gọn):
+// tổng thuế TNCN đã khấu trừ trong tháng = phát sinh Có TK 3335 của tháng đó.
+const monthQuery = z.object({ company_id: z.string().optional(), year: z.coerce.number().int().min(2000).max(2100), month: z.coerce.number().int().min(1).max(12) });
+taxRoutes.get("/tncn/withholding", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const q = parseQuery(c, monthQuery);
+  const from = `${q.year}-${String(q.month).padStart(2, "0")}-01`;
+  const to = new Date(q.year, q.month, 0).toISOString().slice(0, 10); // ngày cuối tháng
+  const t = await turnoverTotals(db, companyId, ["3335"], from, to);
+  return ok(c, { year: q.year, month: q.month, tax_withheld: t.credit, tax_paid: t.debit, net: t.credit - t.debit });
+});
+
+// POST /payment — Giấy nộp tiền thuế/bảo hiểm: Nợ <TK phải nộp 333x/338x> / Có <nguồn 111/112>.
 const paymentSchema = z.object({
   tax_account_id: z.string().min(1),      // 3331/3334/3335/3338...
   source_account_id: z.string().min(1),   // 111/112

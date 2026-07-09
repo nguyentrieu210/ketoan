@@ -42,6 +42,7 @@ export default function ThuePage() {
   const [tab, setTab] = useState<"declaration" | "sales" | "purchase" | "tndn" | "tncn" | "payment">("declaration");
   const [busy, setBusy] = useState(false);
   const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [pitMonth, setPitMonth] = useState(String(new Date().getMonth() + 1));
   const [payTaxAcc, setPayTaxAcc] = useState(""); const [paySrcAcc, setPaySrcAcc] = useState(""); const [payAmt, setPayAmt] = useState(""); const [payDate, setPayDate] = useState(init.to);
 
   const declQuery = useQuery({
@@ -55,6 +56,10 @@ export default function ThuePage() {
   const tncnQuery = useQuery({
     queryKey: ["tncn-fin", currentId, year], enabled: !!currentId && tab === "tncn",
     queryFn: () => api.get<{ year: number; tax_withheld: number; tax_paid: number; tax_payable: number }>("/tax/tncn/finalization", { year }),
+  });
+  const pitMonthQuery = useQuery({
+    queryKey: ["tncn-kk", currentId, year, pitMonth], enabled: !!currentId && tab === "tncn",
+    queryFn: () => api.get<{ tax_withheld: number; tax_paid: number; net: number }>("/tax/tncn/withholding", { year, month: pitMonth }),
   });
   const accountsQuery = useQuery({
     queryKey: ["accounts-flat", currentId], enabled: !!currentId && tab === "payment", retry: false,
@@ -240,10 +245,22 @@ export default function ThuePage() {
               </div>
             )}
             {tab === "tncn" && (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
-                {kpi("TNCN đã khấu trừ", tncnQuery.data?.tax_withheld ?? 0, "var(--tk-text)", "phát sinh Có 3335")}
-                {kpi("Đã nộp NSNN", tncnQuery.data?.tax_paid ?? 0, "var(--tk-text)", "phát sinh Nợ 3335")}
-                {kpi("Còn phải nộp", tncnQuery.data?.tax_payable ?? 0, "var(--tk-danger)", "khấu trừ − đã nộp")}
+              <div>
+                <div style={{ fontSize: "13px", fontWeight: 600, marginBottom: 8 }}>05/QTT-TNCN · Quyết toán năm {year}</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
+                  {kpi("TNCN đã khấu trừ", tncnQuery.data?.tax_withheld ?? 0, "var(--tk-text)", "phát sinh Có 3335")}
+                  {kpi("Đã nộp NSNN", tncnQuery.data?.tax_paid ?? 0, "var(--tk-text)", "phát sinh Nợ 3335")}
+                  {kpi("Còn phải nộp", tncnQuery.data?.tax_payable ?? 0, "var(--tk-danger)", "khấu trừ − đã nộp")}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 20, marginBottom: 8 }}>
+                  <span style={{ fontSize: "13px", fontWeight: 600 }}>05/KK-TNCN · Khấu trừ tháng</span>
+                  <select value={pitMonth} onChange={(e) => setPitMonth(e.target.value)} style={{ height: 30, border: "1px solid var(--tk-border)", borderRadius: 7, padding: "0 8px", fontSize: "12.5px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)" }}>{Array.from({ length: 12 }, (_, i) => <option key={i} value={i + 1}>Tháng {i + 1}</option>)}</select>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
+                  {kpi("Khấu trừ trong tháng", pitMonthQuery.data?.tax_withheld ?? 0, "var(--tk-text)", "Có 3335 tháng này")}
+                  {kpi("Đã nộp trong tháng", pitMonthQuery.data?.tax_paid ?? 0, "var(--tk-text)", "Nợ 3335 tháng này")}
+                  {kpi("Phải nộp tháng", pitMonthQuery.data?.net ?? 0, "var(--tk-danger)", "khấu trừ − đã nộp")}
+                </div>
               </div>
             )}
           </div>
@@ -254,7 +271,7 @@ export default function ThuePage() {
             <div style={{ background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, padding: 18, boxShadow: "var(--tk-shadow)" }}>
               <div style={{ fontWeight: 600, fontSize: "14px", marginBottom: 14 }}>Giấy nộp tiền vào ngân sách nhà nước</div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                <div style={{ gridColumn: "span 2" }}><label style={payLb}>TK thuế phải nộp (333x) *</label><select value={payTaxAcc} onChange={(e) => setPayTaxAcc(e.target.value)} style={payInp}><option value="">— Chọn —</option>{payAccounts.filter((a) => String(a.account_number ?? "").startsWith("333")).map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
+                <div style={{ gridColumn: "span 2" }}><label style={payLb}>TK thuế / bảo hiểm phải nộp (333x, 338x) *</label><select value={payTaxAcc} onChange={(e) => setPayTaxAcc(e.target.value)} style={payInp}><option value="">— Chọn —</option>{payAccounts.filter((a) => /^33[38]/.test(String(a.account_number ?? ""))).map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
                 <div><label style={payLb}>TK tiền (111/112) *</label><select value={paySrcAcc} onChange={(e) => setPaySrcAcc(e.target.value)} style={payInp}><option value="">— Chọn —</option>{payAccounts.filter((a) => /^11[12]/.test(String(a.account_number ?? ""))).map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
                 <div><label style={payLb}>Ngày nộp</label><input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} style={payInp} /></div>
                 <div style={{ gridColumn: "span 2" }}><label style={payLb}>Số tiền nộp *</label><input value={payAmt} onChange={(e) => setPayAmt(e.target.value)} style={{ ...payInp, textAlign: "right" }} /></div>
