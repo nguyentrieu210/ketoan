@@ -58,6 +58,22 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
   const [delTarget, setDelTarget] = useState<Row | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Tùy chỉnh cột (ẩn/hiện các cột phụ) — lưu localStorage per danh mục, giống MISA "tùy chỉnh giao diện".
+  const colKey = `kt_lookup_hidden_${queryKey}`;
+  const [hidden, setHidden] = useState<Set<string>>(() => {
+    try { const raw = localStorage.getItem(colKey); return new Set(raw ? (JSON.parse(raw) as string[]) : []); } catch { return new Set(); }
+  });
+  const [showColMenu, setShowColMenu] = useState(false);
+  const visibleFields = fields.filter((f) => !hidden.has(f.key));
+  function toggleCol(key: string) {
+    setHidden((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      try { localStorage.setItem(colKey, JSON.stringify([...next])); } catch { /* ignore */ }
+      return next;
+    });
+  }
+
   const query = useQuery({
     queryKey: [queryKey, currentId, q.trim(), JSON.stringify(fixedValues)],
     enabled: !!currentId && canView,
@@ -71,7 +87,7 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
     const cols: Array<{ h: string; get: (r: Row) => string }> = [
       { h: codeLabel, get: (r) => r.code },
       { h: "Tên", get: (r) => r.name },
-      ...fields.map((f) => ({ h: f.label, get: (r: Row) => formatFieldValue(f, r[f.key], byId) })),
+      ...visibleFields.map((f) => ({ h: f.label, get: (r: Row) => formatFieldValue(f, r[f.key], byId) })),
       { h: "Trạng thái", get: (r) => (r.status === "active" ? "Đang dùng" : "Ngừng dùng") },
       { h: "Ghi chú", get: (r) => r.note ?? "" },
     ];
@@ -101,7 +117,7 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
 
   const state: "denied" | "loading" | "error" | "empty" | "data" = !canView ? "denied"
     : !currentId || query.isLoading ? "loading" : query.isError ? "error" : items.length === 0 ? "empty" : "data";
-  const colCount = 4 + fields.length;
+  const colCount = 4 + visibleFields.length;
 
   return (
     <div style={{ flex: 1, overflow: "auto" }}>
@@ -140,6 +156,27 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
                   <svg viewBox="0 0 20 20" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d="M10 3v9m0 0l-3-3m3 3l3-3M4 15.5h12" /></svg>Xuất Excel
                 </button>
               )}
+              {fields.length > 0 && (
+                <div style={{ position: "relative" }}>
+                  <button onClick={() => setShowColMenu((v) => !v)} title="Tùy chỉnh cột" style={{ display: "grid", placeItems: "center", width: 32, height: 32, border: "1px solid var(--tk-border)", borderRadius: 7, background: showColMenu ? "var(--tk-surface2)" : "var(--tk-surface)", color: "var(--tk-muted)", cursor: "pointer" }}>
+                    <svg viewBox="0 0 20 20" width={15} height={15} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M10 12.5a2.5 2.5 0 100-5 2.5 2.5 0 000 5z" /><path d="M10 2.5v2M10 15.5v2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M2.5 10h2M15.5 10h2M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></svg>
+                  </button>
+                  {showColMenu && (
+                    <>
+                      <div onClick={() => setShowColMenu(false)} style={{ position: "fixed", inset: 0, zIndex: 40 }} />
+                      <div style={{ position: "absolute", top: 36, right: 0, zIndex: 41, minWidth: 200, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 9, boxShadow: "var(--tk-shadow-lg)", padding: "8px 6px" }}>
+                        <div style={{ fontSize: 11, fontWeight: 600, color: "var(--tk-faint)", textTransform: "uppercase", letterSpacing: ".05em", padding: "2px 8px 6px" }}>Hiện cột</div>
+                        {fields.map((f) => (
+                          <label key={f.key} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 8px", borderRadius: 6, cursor: "pointer", fontSize: "12.5px", color: "var(--tk-text)" }} className="tk-hv2">
+                            <input type="checkbox" checked={!hidden.has(f.key)} onChange={() => toggleCol(f.key)} style={{ width: 15, height: 15, accentColor: "var(--tk-primary)" }} />
+                            {f.label}
+                          </label>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
               <button onClick={() => void query.refetch()} title="Tải lại" style={{ display: "grid", placeItems: "center", width: 32, height: 32, border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", cursor: "pointer" }}>
                 <svg viewBox="0 0 20 20" width={15} height={15} className={query.isFetching ? "animate-spin" : undefined} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d="M15.5 6.5A6 6 0 106.5 15M15.5 3v3.5H12" /></svg>
               </button>
@@ -152,7 +189,7 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
                     <th style={{ ...th, width: 48 }}>STT</th>
                     <th style={{ ...th, width: 120 }}>{codeLabel}</th>
                     <th style={th}>Tên</th>
-                    {fields.map((f) => <th key={f.key} style={th}>{f.label}</th>)}
+                    {visibleFields.map((f) => <th key={f.key} style={th}>{f.label}</th>)}
                     <th style={{ ...th, width: 120 }}>Trạng thái</th>
                     <th style={{ ...th, width: 84 }} />
                   </tr></thead>
@@ -179,7 +216,7 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
                           <td style={{ ...td, color: "var(--tk-faint)", fontVariantNumeric: "tabular-nums" }}>{i + 1}</td>
                           <td style={{ ...td, fontWeight: 600, color: "var(--tk-primary)", fontVariantNumeric: "tabular-nums", fontSize: "12.5px" }}>{r.code}</td>
                           <td style={{ ...td, fontWeight: 500 }}>{r.name}</td>
-                          {fields.map((f) => <td key={f.key} style={{ ...td, color: "var(--tk-muted)" }}>{formatFieldValue(f, r[f.key], byId)}</td>)}
+                          {visibleFields.map((f) => <td key={f.key} style={{ ...td, color: "var(--tk-muted)" }}>{formatFieldValue(f, r[f.key], byId)}</td>)}
                           <td style={td}>
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 21, padding: "0 9px", borderRadius: 99, background: active ? "var(--tk-success-soft)" : "var(--tk-gray-soft)", color: active ? "var(--tk-success)" : "var(--tk-muted)", fontSize: 11, fontWeight: 600 }}>
                               <span style={{ width: 6, height: 6, borderRadius: 99, background: "currentColor" }} />{active ? "Đang dùng" : "Ngừng dùng"}
