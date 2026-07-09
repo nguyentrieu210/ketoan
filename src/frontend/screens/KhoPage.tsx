@@ -204,9 +204,22 @@ function ItemForm({ onClose, onDone }: { onClose: () => void; onDone: () => void
   );
 }
 
+type Warehouse = { id: string; code: string; name: string };
+type WhStock = { warehouse_id: string; warehouse_code: string | null; warehouse_name: string | null; qty_on_hand: number; value_on_hand: number };
+
+function useWarehouses() {
+  const currentId = useCompanyStore((s) => s.currentId);
+  const q = useQuery({
+    queryKey: ["warehouses", currentId], enabled: !!currentId, retry: false, staleTime: 60_000,
+    queryFn: () => api.get<{ items: Warehouse[] }>("/warehouses", { status: "active", limit: 500 }),
+  });
+  return q.data?.items ?? [];
+}
+
 function ReceiptForm({ items, accounts, onClose, onDone }: { items: Item[]; accounts: Account[]; onClose: () => void; onDone: () => void }) {
   const [itemId, setItemId] = useState(""); const [qty, setQty] = useState(""); const [price, setPrice] = useState("");
-  const [date, setDate] = useState(todayIso()); const [source, setSource] = useState(""); const [busy, setBusy] = useState(false);
+  const [date, setDate] = useState(todayIso()); const [source, setSource] = useState(""); const [warehouse, setWarehouse] = useState(""); const [busy, setBusy] = useState(false);
+  const warehouses = useWarehouses();
   const value = toNum(qty) * toInt(price);
   async function submit() {
     if (!itemId) return toast.error("Chưa chọn hàng hóa.");
@@ -214,7 +227,7 @@ function ReceiptForm({ items, accounts, onClose, onDone }: { items: Item[]; acco
     if (toInt(price) <= 0) return toast.error("Đơn giá > 0.");
     if (!source) return toast.error("Chưa chọn TK nguồn.");
     setBusy(true);
-    try { await api.post("/inventory/receipt", { item_id: itemId, posting_date: date, qty: toNum(qty), unit_cost: toInt(price), source_account_id: source }); toast.success("Đã nhập kho (Nợ 156 / Có nguồn)."); onDone(); }
+    try { await api.post("/inventory/receipt", { item_id: itemId, posting_date: date, qty: toNum(qty), unit_cost: toInt(price), source_account_id: source, warehouse_id: warehouse || null }); toast.success("Đã nhập kho (Nợ 156 / Có nguồn)."); onDone(); }
     catch (e) { toast.error(voucherErrorMessage(e, "Không nhập kho được.")); } finally { setBusy(false); }
   }
   return (
@@ -224,8 +237,9 @@ function ReceiptForm({ items, accounts, onClose, onDone }: { items: Item[]; acco
         <div style={{ gridColumn: "span 2" }}><label style={labelS}>Hàng hóa *</label><select value={itemId} onChange={(e) => setItemId(e.target.value)} style={inputS}><option value="">— Chọn —</option>{items.map((i) => <option key={i.id} value={i.id}>{i.code ? i.code + " - " : ""}{i.name} (tồn {fmtQty(i.qty_on_hand)})</option>)}</select></div>
         <div><label style={labelS}>Số lượng *</label><input value={qty} onChange={(e) => setQty(e.target.value)} style={{ ...inputS, textAlign: "right" }} /></div>
         <div><label style={labelS}>Đơn giá nhập *</label><input value={price} onChange={(e) => setPrice(e.target.value)} style={{ ...inputS, textAlign: "right" }} /></div>
+        <div><label style={labelS}>Kho nhập</label><select value={warehouse} onChange={(e) => setWarehouse(e.target.value)} style={inputS}><option value="">— Kho mặc định —</option>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} - {w.name}</option>)}</select></div>
         <div><label style={labelS}>Ngày</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inputS} /></div>
-        <div><label style={labelS}>TK nguồn (331/111/112) *</label><select value={source} onChange={(e) => setSource(e.target.value)} style={inputS}><option value="">— Chọn —</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
+        <div style={{ gridColumn: "span 2" }}><label style={labelS}>TK nguồn (331/111/112) *</label><select value={source} onChange={(e) => setSource(e.target.value)} style={inputS}><option value="">— Chọn —</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
       </div>
       <div style={{ marginTop: 10, fontSize: "12px", color: "var(--tk-muted)" }}>Thành tiền: <b style={{ color: "var(--tk-success)" }}>{fmt(value)}</b> · Nợ 156 / Có nguồn.</div>
       <Footer onClose={onClose} onSubmit={submit} busy={busy} label="Nhập kho" />
@@ -234,25 +248,43 @@ function ReceiptForm({ items, accounts, onClose, onDone }: { items: Item[]; acco
 }
 
 function IssueForm({ items, onClose, onDone }: { items: Item[]; onClose: () => void; onDone: () => void }) {
-  const [itemId, setItemId] = useState(""); const [qty, setQty] = useState(""); const [date, setDate] = useState(todayIso()); const [busy, setBusy] = useState(false);
+  const currentId = useCompanyStore((s) => s.currentId);
+  const [itemId, setItemId] = useState(""); const [qty, setQty] = useState(""); const [date, setDate] = useState(todayIso()); const [warehouse, setWarehouse] = useState(""); const [busy, setBusy] = useState(false);
+  const warehouses = useWarehouses();
   const item = items.find((i) => i.id === itemId);
-  const estValue = item ? Math.round(item.avg_cost * toNum(qty)) : 0;
+  // Tồn theo từng kho của hàng đang chọn → xác định giá BQ + tồn kho chọn.
+  const stockQuery = useQuery({
+    queryKey: ["inv-stock", itemId, currentId], enabled: !!itemId && !!currentId, retry: false,
+    queryFn: () => api.get<{ items: WhStock[] }>("/inventory/stock", { item_id: itemId }),
+  });
+  const whStocks = stockQuery.data?.items ?? [];
+  const selectedWh = warehouse ? whStocks.find((s) => s.warehouse_id === warehouse) : whStocks[0];
+  const whAvg = selectedWh && selectedWh.qty_on_hand > 0 ? Math.round(selectedWh.value_on_hand / selectedWh.qty_on_hand) : (item?.avg_cost ?? 0);
+  const estValue = Math.round(whAvg * toNum(qty));
   async function submit() {
     if (!itemId) return toast.error("Chưa chọn hàng hóa.");
     if (toNum(qty) <= 0) return toast.error("Số lượng > 0.");
     setBusy(true);
-    try { await api.post("/inventory/issue", { item_id: itemId, posting_date: date, qty: toNum(qty) }); toast.success("Đã xuất kho (Nợ 632 / Có 156)."); onDone(); }
+    try { await api.post("/inventory/issue", { item_id: itemId, posting_date: date, qty: toNum(qty), warehouse_id: warehouse || null }); toast.success("Đã xuất kho (Nợ 632 / Có 156)."); onDone(); }
     catch (e) { toast.error(voucherErrorMessage(e, "Không xuất kho được.")); } finally { setBusy(false); }
   }
   return (
     <Overlay onClose={onClose}>
       <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 14 }}>Xuất kho</div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <div style={{ gridColumn: "span 2" }}><label style={labelS}>Hàng hóa *</label><select value={itemId} onChange={(e) => setItemId(e.target.value)} style={inputS}><option value="">— Chọn —</option>{items.map((i) => <option key={i.id} value={i.id}>{i.code ? i.code + " - " : ""}{i.name} (tồn {fmtQty(i.qty_on_hand)})</option>)}</select></div>
+        <div style={{ gridColumn: "span 2" }}><label style={labelS}>Hàng hóa *</label><select value={itemId} onChange={(e) => { setItemId(e.target.value); setWarehouse(""); }} style={inputS}><option value="">— Chọn —</option>{items.map((i) => <option key={i.id} value={i.id}>{i.code ? i.code + " - " : ""}{i.name} (tồn {fmtQty(i.qty_on_hand)})</option>)}</select></div>
+        <div><label style={labelS}>Kho xuất</label><select value={warehouse} onChange={(e) => setWarehouse(e.target.value)} style={inputS}><option value="">— Kho mặc định —</option>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} - {w.name}</option>)}</select></div>
         <div><label style={labelS}>Số lượng xuất *</label><input value={qty} onChange={(e) => setQty(e.target.value)} style={{ ...inputS, textAlign: "right" }} /></div>
-        <div><label style={labelS}>Ngày</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inputS} /></div>
+        <div style={{ gridColumn: "span 2" }}><label style={labelS}>Ngày</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inputS} /></div>
       </div>
-      {item && <div style={{ marginTop: 10, fontSize: "12px", color: "var(--tk-muted)" }}>Đơn giá BQ hiện tại: <b>{fmt(item.avg_cost)}</b> · Giá vốn ước tính: <b style={{ color: "var(--tk-danger)" }}>{fmt(estValue)}</b> · Nợ 632 / Có 156.</div>}
+      {itemId && (
+        <div style={{ marginTop: 8 }}>
+          {whStocks.length > 0 && (
+            <div style={{ fontSize: "11.5px", color: "var(--tk-faint)", marginBottom: 4 }}>Tồn theo kho: {whStocks.map((s) => `${s.warehouse_code ?? "?"} ${fmtQty(s.qty_on_hand)}`).join(" · ")}</div>
+          )}
+          <div style={{ fontSize: "12px", color: "var(--tk-muted)" }}>Đơn giá BQ {selectedWh ? `(${selectedWh.warehouse_code})` : ""}: <b>{fmt(whAvg)}</b> · Giá vốn ước tính: <b style={{ color: "var(--tk-danger)" }}>{fmt(estValue)}</b> · Nợ 632 / Có 156.</div>
+        </div>
+      )}
       <Footer onClose={onClose} onSubmit={submit} busy={busy} label="Xuất kho" />
     </Overlay>
   );

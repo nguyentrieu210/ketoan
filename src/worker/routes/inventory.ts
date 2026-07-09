@@ -13,6 +13,7 @@ import { requirePermission } from "../middleware/permission";
 import { resolveCompany } from "../middleware/company";
 import { pickTarget } from "../lib/ledger";
 import { postVoucher, assertAccountsPostable } from "../lib/posting";
+import { resolveWarehouse, getWhStock, upsertWhStockStmt } from "../lib/warehouse";
 
 /* ============================================================================
  * KHO (156/152) — tính giá xuất kho BÌNH QUÂN GIA QUYỀN LIÊN HOÀN.
@@ -83,6 +84,8 @@ async function postSimpleJV(
     throw e;
   }
 }
+
+/* --- Đa kho (0019): helper chung ở lib/warehouse.ts --- */
 
 // ===========================================================================
 // ITEMS — hàng hóa / vật tư.
@@ -172,6 +175,26 @@ inventoryRoutes.get("/ledger", requirePermission(RESOURCE, "view"), async (c) =>
 });
 
 // ===========================================================================
+// GET /stock?item_id — tồn kho theo TỪNG KHO của 1 hàng (đa kho).
+// ===========================================================================
+inventoryRoutes.get("/stock", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const itemId = c.req.query("item_id");
+  if (!itemId) throw new ApiError("VALIDATION_ERROR", 400, "Thiếu item_id.");
+  const rows = await all<{ warehouse_id: string; warehouse_code: string | null; warehouse_name: string | null; qty_on_hand: number; value_on_hand: number }>(
+    db,
+    `SELECT s.warehouse_id, w.code AS warehouse_code, w.name AS warehouse_name, s.qty_on_hand, s.value_on_hand
+       FROM item_warehouse_stock s
+       LEFT JOIN warehouses w ON w.id = s.warehouse_id
+      WHERE s.company_id = ? AND s.item_id = ? AND s.qty_on_hand > 0
+      ORDER BY w.code ASC`,
+    companyId, itemId,
+  );
+  return ok(c, { items: rows });
+});
+
+// ===========================================================================
 // POST /receipt — nhập kho: Nợ 156 / Có nguồn = SL × đơn giá. Tồn += .
 // ===========================================================================
 const receiptSchema = z.object({
@@ -180,6 +203,7 @@ const receiptSchema = z.object({
   qty: z.number().positive(),
   unit_cost: z.number().int().min(0),
   source_account_id: z.string().min(1),
+  warehouse_id: z.string().trim().max(64).nullable().optional(),
   party_id: z.string().trim().max(128).nullable().optional(),
   description: z.string().trim().max(500).nullable().optional(),
 });
@@ -193,6 +217,7 @@ inventoryRoutes.post("/receipt", requirePermission(RESOURCE, "post"), async (c) 
   const item = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, body.item_id, companyId);
   if (!item) throw new ApiError("ITEM_NOT_FOUND", 404);
   await assertAccountsPostable(db, companyId, [item.inventory_account_id, body.source_account_id]);
+  const warehouseId = await resolveWarehouse(db, companyId, body.warehouse_id);
 
   const value = Math.round(body.qty * body.unit_cost);
   if (value <= 0) throw new ApiError("VALIDATION_ERROR", 422, "Giá trị nhập phải > 0.");
@@ -202,20 +227,25 @@ inventoryRoutes.post("/receipt", requirePermission(RESOURCE, "post"), async (c) 
     body.party_id ? "supplier" : null, body.party_id ?? null, `Nhập kho: ${item.name}`,
   );
 
+  // Balance theo KHO (nguồn BQGQ per kho) + tổng trên item (= Σ các kho).
+  const wh = await getWhStock(db, companyId, item.id, warehouseId);
+  const whQtyAfter = wh.qty_on_hand + body.qty;
+  const whValueAfter = wh.value_on_hand + value;
   const qtyAfter = item.qty_on_hand + body.qty;
   const valueAfter = item.value_on_hand + value;
   const now = nowIso();
   await db.batch([
     db.prepare(
-      `INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, party_type, party_id, description, created_by, created_at)
-       VALUES (?,?,?, 'in', ?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(genId("smv"), companyId, item.id, body.posting_date, body.qty, body.unit_cost, value, qtyAfter, valueAfter, voucher.id, body.party_id ? "supplier" : null, body.party_id ?? null, body.description ?? null, user.id, now),
+      `INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, warehouse_id, party_type, party_id, description, created_by, created_at)
+       VALUES (?,?,?, 'in', ?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(genId("smv"), companyId, item.id, body.posting_date, body.qty, body.unit_cost, value, whQtyAfter, whValueAfter, voucher.id, warehouseId, body.party_id ? "supplier" : null, body.party_id ?? null, body.description ?? null, user.id, now),
+    upsertWhStockStmt(db, companyId, item.id, warehouseId, whQtyAfter, whValueAfter, now, wh.id),
     db.prepare("UPDATE inventory_items SET qty_on_hand = ?, value_on_hand = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(qtyAfter, valueAfter, now, item.id, companyId),
   ]);
 
   const updated = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ?`, item.id);
-  await writeAudit(c.env.PLATFORM_DB, { action: "stock.receipt", actor_user_id: user.id, target_type: "InventoryItem", target_id: item.id, company_id: companyId, after: { qty: body.qty, value }, ip: ipOf(c) });
-  return ok(c, { item: updated, move: { move_type: "in", qty: body.qty, value, qty_after: qtyAfter, value_after: valueAfter }, voucher });
+  await writeAudit(c.env.PLATFORM_DB, { action: "stock.receipt", actor_user_id: user.id, target_type: "InventoryItem", target_id: item.id, company_id: companyId, after: { qty: body.qty, value, warehouse_id: warehouseId }, ip: ipOf(c) });
+  return ok(c, { item: updated, move: { move_type: "in", qty: body.qty, value, qty_after: whQtyAfter, value_after: whValueAfter, warehouse_id: warehouseId }, voucher });
 });
 
 // ===========================================================================
@@ -225,6 +255,7 @@ const issueSchema = z.object({
   item_id: z.string().min(1),
   posting_date: z.string().regex(DATE_RE),
   qty: z.number().positive(),
+  warehouse_id: z.string().trim().max(64).nullable().optional(),
   party_id: z.string().trim().max(128).nullable().optional(),
   description: z.string().trim().max(500).nullable().optional(),
 });
@@ -237,13 +268,15 @@ inventoryRoutes.post("/issue", requirePermission(RESOURCE, "post"), async (c) =>
 
   const item = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, body.item_id, companyId);
   if (!item) throw new ApiError("ITEM_NOT_FOUND", 404);
-  if (body.qty > item.qty_on_hand + EPS) throw new ApiError("INSUFFICIENT_STOCK", 422, `Tồn kho không đủ (còn ${item.qty_on_hand}).`);
   await assertAccountsPostable(db, companyId, [item.inventory_account_id, item.cogs_account_id]);
+  const warehouseId = await resolveWarehouse(db, companyId, body.warehouse_id);
 
-  // Giá xuất = bình quân gia quyền liên hoàn. Xuất HẾT → lấy trọn giá trị tồn (tránh dư lẻ).
-  const issueAll = Math.abs(body.qty - item.qty_on_hand) < EPS;
-  const value = issueAll ? item.value_on_hand : Math.round((item.value_on_hand * body.qty) / item.qty_on_hand);
-  if (value <= 0) throw new ApiError("VALIDATION_ERROR", 422, "Giá trị xuất phải > 0 (tồn giá trị bằng 0).");
+  // Giá xuất = BQGQ liên hoàn THEO KHO xuất (không phải tổng toàn hàng).
+  const wh = await getWhStock(db, companyId, item.id, warehouseId);
+  if (body.qty > wh.qty_on_hand + EPS) throw new ApiError("INSUFFICIENT_STOCK", 422, `Tồn kho không đủ (kho này còn ${wh.qty_on_hand}).`);
+  const issueAll = Math.abs(body.qty - wh.qty_on_hand) < EPS;
+  const value = issueAll ? wh.value_on_hand : Math.round((wh.value_on_hand * body.qty) / wh.qty_on_hand);
+  if (value <= 0) throw new ApiError("VALIDATION_ERROR", 422, "Giá trị xuất phải > 0 (tồn giá trị kho này bằng 0).");
   const unitCost = Math.round(value / body.qty);
 
   const voucher = await postSimpleJV(
@@ -251,18 +284,21 @@ inventoryRoutes.post("/issue", requirePermission(RESOURCE, "post"), async (c) =>
     body.party_id ? "customer" : null, body.party_id ?? null, `Xuất kho: ${item.name}`,
   );
 
+  const whQtyAfter = wh.qty_on_hand - body.qty;
+  const whValueAfter = wh.value_on_hand - value;
   const qtyAfter = item.qty_on_hand - body.qty;
   const valueAfter = item.value_on_hand - value;
   const now = nowIso();
   await db.batch([
     db.prepare(
-      `INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, party_type, party_id, description, created_by, created_at)
-       VALUES (?,?,?, 'out', ?,?,?,?,?,?,?,?,?,?,?,?)`,
-    ).bind(genId("smv"), companyId, item.id, body.posting_date, body.qty, unitCost, value, qtyAfter, valueAfter, voucher.id, body.party_id ? "customer" : null, body.party_id ?? null, body.description ?? null, user.id, now),
+      `INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, warehouse_id, party_type, party_id, description, created_by, created_at)
+       VALUES (?,?,?, 'out', ?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).bind(genId("smv"), companyId, item.id, body.posting_date, body.qty, unitCost, value, whQtyAfter, whValueAfter, voucher.id, warehouseId, body.party_id ? "customer" : null, body.party_id ?? null, body.description ?? null, user.id, now),
+    upsertWhStockStmt(db, companyId, item.id, warehouseId, whQtyAfter, whValueAfter, now, wh.id),
     db.prepare("UPDATE inventory_items SET qty_on_hand = ?, value_on_hand = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(qtyAfter, valueAfter, now, item.id, companyId),
   ]);
 
   const updated = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ?`, item.id);
-  await writeAudit(c.env.PLATFORM_DB, { action: "stock.issue", actor_user_id: user.id, target_type: "InventoryItem", target_id: item.id, company_id: companyId, after: { qty: body.qty, value, unit_cost: unitCost }, ip: ipOf(c) });
-  return ok(c, { item: updated, move: { move_type: "out", qty: body.qty, unit_cost: unitCost, value, qty_after: qtyAfter, value_after: valueAfter }, voucher });
+  await writeAudit(c.env.PLATFORM_DB, { action: "stock.issue", actor_user_id: user.id, target_type: "InventoryItem", target_id: item.id, company_id: companyId, after: { qty: body.qty, value, unit_cost: unitCost, warehouse_id: warehouseId }, ip: ipOf(c) });
+  return ok(c, { item: updated, move: { move_type: "out", qty: body.qty, unit_cost: unitCost, value, qty_after: whQtyAfter, value_after: whValueAfter, warehouse_id: warehouseId }, voucher });
 });

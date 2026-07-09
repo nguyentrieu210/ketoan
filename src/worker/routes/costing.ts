@@ -12,6 +12,7 @@ import { authMiddleware } from "../middleware/auth";
 import { requirePermission } from "../middleware/permission";
 import { resolveCompany } from "../middleware/company";
 import { postVoucher, assertAccountsPostable } from "../lib/posting";
+import { ensureDefaultWarehouse, getWhStock, upsertWhStockStmt } from "../lib/warehouse";
 
 /* ============================================================================
  * GIÁ THÀNH SẢN PHẨM — lệnh sản xuất tập hợp chi phí vào 154.
@@ -173,11 +174,17 @@ costingRoutes.post("/orders/:id/complete", requirePermission(RESOURCE, "post"), 
   // Nhập kho thành phẩm: Nợ <kho SP> / Có 154 = tổng CP.
   const voucher = await postSimpleJV(db, companyId, user.id, body.completion_date, item.inventory_account_id, o.wip_account_id, o.total_cost, `Nhập kho thành phẩm: ${item.name}`);
 
+  // Đa kho (0019): nhập kho TP vào Kho mặc định + cập nhật balance kho (giữ bất biến total=Σ kho).
+  const warehouseId = await ensureDefaultWarehouse(db, companyId);
+  const wh = await getWhStock(db, companyId, item.id, warehouseId);
+  const whQtyAfter = wh.qty_on_hand + o.qty;
+  const whValueAfter = wh.value_on_hand + o.total_cost;
   const qtyAfter = item.qty_on_hand + o.qty;
   const valueAfter = item.value_on_hand + o.total_cost;
   const now = nowIso();
   await db.batch([
-    db.prepare(`INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, party_type, party_id, description, created_by, created_at) VALUES (?,?,?, 'in', ?,?,?,?,?,?,?,NULL,NULL,?,?,?)`).bind(genId("smv"), companyId, item.id, body.completion_date, o.qty, unitCost, o.total_cost, qtyAfter, valueAfter, voucher.id, `Nhập kho thành phẩm từ lệnh ${o.code ?? o.id}`, user.id, now),
+    db.prepare(`INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, warehouse_id, party_type, party_id, description, created_by, created_at) VALUES (?,?,?, 'in', ?,?,?,?,?,?,?,?,NULL,NULL,?,?,?)`).bind(genId("smv"), companyId, item.id, body.completion_date, o.qty, unitCost, o.total_cost, whQtyAfter, whValueAfter, voucher.id, warehouseId, `Nhập kho thành phẩm từ lệnh ${o.code ?? o.id}`, user.id, now),
+    upsertWhStockStmt(db, companyId, item.id, warehouseId, whQtyAfter, whValueAfter, now, wh.id),
     db.prepare("UPDATE inventory_items SET qty_on_hand = ?, value_on_hand = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(qtyAfter, valueAfter, now, item.id, companyId),
     db.prepare("UPDATE production_orders SET status='completed', unit_cost=?, completion_date=?, receipt_voucher_id=?, updated_at=? WHERE id=? AND company_id=? AND status='open'").bind(unitCost, body.completion_date, voucher.id, now, id, companyId),
   ]);
