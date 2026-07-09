@@ -33,10 +33,21 @@ function ipOf(c: { req: { header: (k: string) => string | undefined } }): string
 type ItemRow = {
   id: string; company_id: string; code: string | null; name: string; unit: string | null;
   inventory_account_id: string; cogs_account_id: string; qty_on_hand: number; value_on_hand: number;
+  // Phase 3 (0017): metadata mở rộng theo MISA — đều nullable.
+  group_id: string | null; item_type: string | null; unit_id: string | null; sale_price: number | null;
+  vat_rate: string | null; min_stock: number | null; revenue_account_id: string | null;
+  track_inventory: number | null; specification: string | null; default_supplier_id: string | null;
   status: string; created_at: string; updated_at: string; deleted_at: string | null;
 };
+// Cột metadata Phase 3 — dùng chung SELECT + INSERT + UPDATE (không gồm 2 TK bắt buộc).
+const ITEM_EXTRA = [
+  "group_id", "item_type", "unit_id", "sale_price", "vat_rate", "min_stock",
+  "revenue_account_id", "track_inventory", "specification", "default_supplier_id",
+] as const;
 const ITEM_COLS =
-  "id, company_id, code, name, unit, inventory_account_id, cogs_account_id, qty_on_hand, value_on_hand, status, created_at, updated_at, deleted_at";
+  "id, company_id, code, name, unit, inventory_account_id, cogs_account_id, qty_on_hand, value_on_hand, " +
+  ITEM_EXTRA.join(", ") +
+  ", status, created_at, updated_at, deleted_at";
 
 export const inventoryRoutes = new Hono<AppEnv>();
 inventoryRoutes.use("*", authMiddleware);
@@ -99,6 +110,17 @@ const createItemSchema = z.object({
   unit: z.string().trim().max(32).nullable().optional(),
   inventory_account_id: z.string().optional(),   // mặc định 156
   cogs_account_id: z.string().optional(),        // mặc định 632
+  // Phase 3 metadata (đều optional)
+  group_id: z.string().trim().max(64).nullable().optional(),
+  item_type: z.enum(["goods", "material", "tool", "finished", "service", "combo"]).nullable().optional(),
+  unit_id: z.string().trim().max(64).nullable().optional(),
+  sale_price: z.coerce.number().int().min(0).nullable().optional(),
+  vat_rate: z.string().trim().max(8).nullable().optional(),
+  min_stock: z.coerce.number().min(0).nullable().optional(),
+  revenue_account_id: z.string().trim().max(64).nullable().optional(),
+  track_inventory: z.coerce.number().int().min(0).max(1).nullable().optional(),
+  specification: z.string().trim().max(500).nullable().optional(),
+  default_supplier_id: z.string().trim().max(64).nullable().optional(),
 });
 
 inventoryRoutes.post("/items", requirePermission(RESOURCE, "create"), async (c) => {
@@ -119,10 +141,12 @@ inventoryRoutes.post("/items", requirePermission(RESOURCE, "create"), async (c) 
   }
   const id = genId("itm");
   const now = nowIso();
+  const bodyRec = body as Record<string, unknown>;
+  const extraVals = ITEM_EXTRA.map((k) => bodyRec[k] ?? null);
   await db.prepare(
-    `INSERT INTO inventory_items (id, company_id, code, name, unit, inventory_account_id, cogs_account_id, created_by, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?)`,
-  ).bind(id, companyId, body.code ?? null, body.name, body.unit ?? null, invAcc, cogsAcc, user.id, now, now).run();
+    `INSERT INTO inventory_items (id, company_id, code, name, unit, inventory_account_id, cogs_account_id, ${ITEM_EXTRA.join(", ")}, created_by, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,${ITEM_EXTRA.map(() => "?").join(",")},?,?,?)`,
+  ).bind(id, companyId, body.code ?? null, body.name, body.unit ?? null, invAcc, cogsAcc, ...extraVals, user.id, now, now).run();
   const created = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ?`, id);
   await writeAudit(c.env.PLATFORM_DB, { action: "item.create", actor_user_id: user.id, target_type: "InventoryItem", target_id: id, company_id: companyId, after: created, ip: ipOf(c) });
   return ok(c, { item: created }, 201);

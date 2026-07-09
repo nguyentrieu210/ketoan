@@ -10,7 +10,7 @@ import { formatDateVN, todayIso, voucherErrorMessage } from "@/shared/format";
  *   GET/POST /inventory/items · POST /inventory/receipt|issue · GET /inventory/ledger
  * ========================================================================== */
 
-type Item = { id: string; code: string | null; name: string; unit: string | null; qty_on_hand: number; value_on_hand: number; avg_cost: number };
+type Item = { id: string; code: string | null; name: string; unit: string | null; qty_on_hand: number; value_on_hand: number; avg_cost: number; sale_price?: number | null; item_type?: string | null; min_stock?: number | null };
 type Account = { id: string; account_number: string | null; account_name: string; is_group: number; status: string; deleted_at: string | null };
 type Move = { id: string; move_type: string; posting_date: string; qty: number; unit_cost: number; value: number; qty_after: number; value_after: number; description: string | null };
 
@@ -67,21 +67,26 @@ export default function KhoPage() {
             <table style={{ width: "100%", minWidth: 860, borderCollapse: "separate", borderSpacing: 0 }}>
               <thead><tr>
                 <th style={th}>Mã</th><th style={th}>Tên hàng hóa</th><th style={th}>ĐVT</th>
+                <th style={{ ...th, textAlign: "right" }}>Giá bán</th>
                 <th style={{ ...th, textAlign: "right" }}>Tồn SL</th><th style={{ ...th, textAlign: "right" }}>Đơn giá BQ</th><th style={{ ...th, textAlign: "right" }}>Giá trị tồn</th>
               </tr></thead>
               <tbody>
-                {itemsQuery.isLoading && <tr><td colSpan={6} style={{ padding: 24, textAlign: "center", color: "var(--tk-faint)" }}>Đang tải…</td></tr>}
-                {items.length === 0 && !itemsQuery.isLoading && <tr><td colSpan={6} style={{ padding: 30, textAlign: "center" }}><div style={{ fontSize: "12.5px", fontWeight: 600 }}>Chưa có hàng hóa</div><button onClick={() => setModal("item")} style={{ marginTop: 10, height: 30, padding: "0 14px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>+ Tạo hàng hóa</button></td></tr>}
-                {items.map((r) => (
+                {itemsQuery.isLoading && <tr><td colSpan={7} style={{ padding: 24, textAlign: "center", color: "var(--tk-faint)" }}>Đang tải…</td></tr>}
+                {items.length === 0 && !itemsQuery.isLoading && <tr><td colSpan={7} style={{ padding: 30, textAlign: "center" }}><div style={{ fontSize: "12.5px", fontWeight: 600 }}>Chưa có hàng hóa</div><button onClick={() => setModal("item")} style={{ marginTop: 10, height: 30, padding: "0 14px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>+ Tạo hàng hóa</button></td></tr>}
+                {items.map((r) => {
+                  const below = r.min_stock != null && r.qty_on_hand < r.min_stock;
+                  return (
                   <tr key={r.id} className="tk-row" style={{ cursor: "pointer" }} onClick={() => setLedgerItem(r)}>
                     <td style={{ ...td, fontWeight: 600, color: "var(--tk-primary)" }}>{r.code ?? "—"}</td>
-                    <td style={{ ...td, fontWeight: 500 }}>{r.name}</td>
+                    <td style={{ ...td, fontWeight: 500 }}>{r.name}{r.item_type === "service" && <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 600, color: "var(--tk-muted)", border: "1px solid var(--tk-border)", borderRadius: 4, padding: "0 5px" }}>DV</span>}</td>
                     <td style={{ ...td, color: "var(--tk-muted)" }}>{r.unit ?? "—"}</td>
-                    <td style={{ ...tdNum, fontWeight: 600 }}>{fmtQty(r.qty_on_hand)}</td>
+                    <td style={tdNum}>{r.sale_price ? fmt(r.sale_price) : "—"}</td>
+                    <td style={{ ...tdNum, fontWeight: 600, color: below ? "var(--tk-warning)" : undefined }} title={below ? "Dưới tồn tối thiểu" : undefined}>{fmtQty(r.qty_on_hand)}{below && " ⚠"}</td>
                     <td style={tdNum}>{fmt(r.avg_cost)}</td>
                     <td style={{ ...tdNum, fontWeight: 600, color: "var(--tk-primary)" }}>{fmt(r.value_on_hand)}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
               {items.length > 0 && (
                 <tfoot><tr style={{ background: "var(--tk-surface2)" }}>
@@ -124,23 +129,50 @@ function Footer({ onClose, onSubmit, busy, label }: { onClose: () => void; onSub
 const toInt = (s: string) => Math.round(Number(String(s).replace(/[^\d]/g, "")) || 0);
 const toNum = (s: string) => Number(String(s).replace(/[^\d.]/g, "")) || 0;
 
+const ITEM_TYPES = [
+  { value: "goods", label: "Hàng hóa" }, { value: "material", label: "Nguyên vật liệu" },
+  { value: "tool", label: "Công cụ dụng cụ" }, { value: "finished", label: "Thành phẩm" },
+  { value: "service", label: "Dịch vụ" }, { value: "combo", label: "Combo" },
+];
+const VAT_RATES = [
+  { value: "", label: "—" }, { value: "0", label: "0%" }, { value: "5", label: "5%" },
+  { value: "8", label: "8%" }, { value: "10", label: "10%" }, { value: "kct", label: "Không chịu thuế" },
+];
+
 function ItemForm({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const currentId = useCompanyStore((s) => s.currentId);
   const [code, setCode] = useState(""); const [name, setName] = useState(""); const [unit, setUnit] = useState(""); const [busy, setBusy] = useState(false);
+  const [itemType, setItemType] = useState("goods"); const [groupId, setGroupId] = useState(""); const [salePrice, setSalePrice] = useState("");
+  const [vatRate, setVatRate] = useState(""); const [minStock, setMinStock] = useState(""); const [spec, setSpec] = useState("");
   // Gợi ý ĐVT từ danh mục /units (đợt Danh mục 2) — datalist: vẫn cho gõ tự do, lưu text như cũ (non-destructive).
   const unitsQuery = useQuery({
     queryKey: ["units", currentId], enabled: !!currentId,
     queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/units", { status: "active", limit: 500 }),
   });
   const units = unitsQuery.data?.items ?? [];
+  const groupsQuery = useQuery({
+    queryKey: ["item-groups", currentId], enabled: !!currentId, retry: false,
+    queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/item-groups", { status: "active", limit: 500 }),
+  });
+  const groups = groupsQuery.data?.items ?? [];
+  const isService = itemType === "service";
   async function submit() {
     if (!name.trim()) return toast.error("Chưa nhập tên hàng.");
     setBusy(true);
-    try { await api.post("/inventory/items", { code: code.trim() || null, name: name.trim(), unit: unit.trim() || null }); toast.success("Đã tạo hàng hóa."); onDone(); }
+    try {
+      await api.post("/inventory/items", {
+        code: code.trim() || null, name: name.trim(), unit: unit.trim() || null,
+        item_type: itemType, group_id: groupId || null,
+        sale_price: toInt(salePrice) || null, vat_rate: vatRate || null,
+        min_stock: toNum(minStock) || null, specification: spec.trim() || null,
+        track_inventory: isService ? 0 : 1,
+      });
+      toast.success("Đã tạo hàng hóa."); onDone();
+    }
     catch (e) { toast.error(voucherErrorMessage(e, "Không tạo được.")); } finally { setBusy(false); }
   }
   return (
-    <Overlay onClose={onClose}>
+    <Overlay onClose={onClose} w={560}>
       <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 14 }}>Tạo hàng hóa / vật tư</div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
         <div><label style={labelS}>Mã hàng</label><input value={code} onChange={(e) => setCode(e.target.value)} placeholder="VD: HH001" style={inputS} /></div>
@@ -150,8 +182,23 @@ function ItemForm({ onClose, onDone }: { onClose: () => void; onDone: () => void
           <datalist id="kho-units">{units.map((u) => <option key={u.id} value={u.code}>{u.name}</option>)}</datalist>
         </div>
         <div style={{ gridColumn: "span 2" }}><label style={labelS}>Tên hàng hóa *</label><input value={name} onChange={(e) => setName(e.target.value)} style={inputS} /></div>
+        <div>
+          <label style={labelS}>Tính chất</label>
+          <select value={itemType} onChange={(e) => setItemType(e.target.value)} style={inputS}>{ITEM_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select>
+        </div>
+        <div>
+          <label style={labelS}>Nhóm hàng</label>
+          <select value={groupId} onChange={(e) => setGroupId(e.target.value)} style={inputS}><option value="">— Không —</option>{groups.map((g) => <option key={g.id} value={g.id}>{g.code} - {g.name}</option>)}</select>
+        </div>
+        <div><label style={labelS}>Đơn giá bán</label><input value={salePrice} onChange={(e) => setSalePrice(e.target.value)} placeholder="0" style={{ ...inputS, textAlign: "right", fontVariantNumeric: "tabular-nums" }} /></div>
+        <div>
+          <label style={labelS}>Thuế GTGT</label>
+          <select value={vatRate} onChange={(e) => setVatRate(e.target.value)} style={inputS}>{VAT_RATES.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}</select>
+        </div>
+        {!isService && <div><label style={labelS}>Tồn tối thiểu</label><input value={minStock} onChange={(e) => setMinStock(e.target.value)} placeholder="0" style={{ ...inputS, textAlign: "right", fontVariantNumeric: "tabular-nums" }} /></div>}
+        <div style={{ gridColumn: isService ? "span 2" : "auto" }}><label style={labelS}>Quy cách / mô tả</label><input value={spec} onChange={(e) => setSpec(e.target.value)} style={inputS} /></div>
       </div>
-      <div style={{ marginTop: 8, fontSize: "11px", color: "var(--tk-faint)" }}>Mặc định TK kho 156, giá vốn 632. Đơn vị tính gợi ý từ Danh mục › Đơn vị tính.</div>
+      <div style={{ marginTop: 8, fontSize: "11px", color: "var(--tk-faint)" }}>Mặc định TK kho 156, giá vốn 632. Dịch vụ không theo dõi tồn kho. ĐVT/Nhóm gợi ý từ Danh mục.</div>
       <Footer onClose={onClose} onSubmit={submit} busy={busy} label="Tạo" />
     </Overlay>
   );
