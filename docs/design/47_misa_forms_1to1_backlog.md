@@ -1,5 +1,15 @@
 # Backlog: Các form MISA cần làm 1:1 (từ ảnh chụp thực tế MISA AMIS)
 
+> **✅ TRẠNG THÁI 2026-07-09: ĐÃ LÀM TRỌN 5 KHỐI (v0.23.0→v0.27.0, LIVE prod, đã push GitHub).**
+> - **Khối 1 Nhân viên** ✅ (v0.24.0, migration 0023): lưới TK ngân hàng nhiều dòng (`employee_bank_accounts`), Loại HĐ TNCN + required, cột người phụ thuộc +Loại/Số giấy tờ +Xóa tất cả.
+> - **Khối 2 Vật tư hàng hóa** ✅ (v0.25.0, migration 0024): picker 6 tính chất + `ItemFormDialog` đầy đủ (ngầm định TK, chiết khấu bậc, ĐVT quy đổi, combo, multi-nhóm) + KhoPage KPI. Thêm GET/PUT `/inventory/items/:id`.
+> - **Khối 3 COA** ✅ MỘT PHẦN (v0.26.0, migration 0025): 3a/3b xong (Tính chất Lưỡng tính, 11 checkbox "Theo dõi chi tiết theo", tên đa ngôn ngữ, diễn giải). **3c Chuyển TK hạch toán = CHƯA (đụng GL, cần review đối kháng); 3d seed TT200 = CHƯA (tùy chọn).**
+> - **Khối 4 Kho** ✅ (v0.23.0, migration 0022): `warehouses.gl_account_id` + field kind "link" cho SimpleLookupPage.
+> - **Khối 5** ✅: 5a danh sách nhân viên cột riêng (v0.27.0, FE-only); 5b hàng hóa KPI (trong khối 2). **Bỏ qua: "Trạng thái người dùng" + "Nhập từ Excel" (tính năng lớn riêng); ảnh sản phẩm upload R2.**
+>
+> Còn lại (nâng cấp sau): 3c Chuyển TK hạch toán, 3d seed TT200, ảnh sản phẩm R2, import Excel, wiring ĐVT quy đổi vào nhập/xuất kho.
+
+
 > Nguồn: user gửi loạt ảnh chụp MISA AMIS (2026-07-09) yêu cầu clone 1:1. Session
 > hiện tại chỉ LƯU spec; phiên sau triển khai. Đã bóc tách field theo từng ảnh +
 > ghi delta so với hiện trạng KeToan + schema/bảng con cần thêm.
