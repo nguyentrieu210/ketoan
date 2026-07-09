@@ -17,7 +17,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 type Bank = { id: string; code: string; name: string };
 type Account = { id: string; account_number: string | null; account_name: string; is_group: number; status: string; deleted_at: string | null };
 type Currency = { id: string; code: string; name: string };
-type BankAccount = { id: string; code: string; name: string; bank_id: string | null; branch: string | null; account_holder: string | null; currency: string; gl_account_id: string | null; status: string; note: string | null };
+type BankAccount = { id: string; code: string; name: string; bank_id: string | null; branch: string | null; account_holder: string | null; currency: string; gl_account_id: string | null; is_default: number; province: string | null; status: string; note: string | null };
 
 const th: CSSProperties = { position: "sticky", top: 0, background: "var(--tk-surface2)", padding: "7px 12px", borderBottom: "1px solid var(--tk-border)", textAlign: "left", fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap" };
 const td: CSSProperties = { padding: "9px 12px", borderBottom: "1px solid var(--tk-border)" };
@@ -80,7 +80,7 @@ export default function BankAccountsPage() {
                 {items.map((r) => (
                   <tr key={r.id} className="tk-hv2" style={{ cursor: canUpdate ? "pointer" : "default" }} onClick={() => canUpdate && setForm({ mode: "edit", row: r })}>
                     <td style={{ ...td, fontWeight: 600, color: "var(--tk-primary)", fontVariantNumeric: "tabular-nums" }}>{r.code}</td>
-                    <td style={{ ...td, fontWeight: 500 }}>{r.name}</td>
+                    <td style={{ ...td, fontWeight: 500 }}>{r.name}{Number(r.is_default) === 1 && <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 600, color: "var(--tk-primary)", background: "var(--tk-primary-soft, rgba(59,130,246,.12))", borderRadius: 4, padding: "1px 5px" }}>mặc định</span>}</td>
                     <td style={{ ...td, color: "var(--tk-muted)" }}>{r.bank_id ? (bankMap.get(r.bank_id)?.name ?? "—") : "—"}</td>
                     <td style={{ ...td, color: "var(--tk-muted)" }}>{r.branch || "—"}</td>
                     <td style={{ ...td, color: "var(--tk-muted)" }}>{r.currency}</td>
@@ -119,6 +119,8 @@ function BankAccountForm({ row, mode, banks, onSaved }: { row: BankAccount | nul
   const [holder, setHolder] = useState(row?.account_holder ?? "");
   const [currency, setCurrency] = useState(row?.currency ?? "VND");
   const [glId, setGlId] = useState(row?.gl_account_id ?? "");
+  const [province, setProvince] = useState(row?.province ?? "");
+  const [isDefault, setIsDefault] = useState(Number(row?.is_default) === 1);
   const [status, setStatus] = useState(row?.status ?? "active");
   const [busy, setBusy] = useState(false);
 
@@ -146,7 +148,8 @@ function BankAccountForm({ row, mode, banks, onSaved }: { row: BankAccount | nul
     setBusy(true);
     const payload = {
       code: code.trim(), name: name.trim(), bank_id: bankId || null, branch: branch.trim() || null,
-      account_holder: holder.trim() || null, currency: currency.trim() || "VND", gl_account_id: glId || null, status,
+      account_holder: holder.trim() || null, currency: currency.trim() || "VND", gl_account_id: glId || null,
+      province: province.trim() || null, is_default: isDefault ? 1 : 0, status,
     };
     try {
       if (mode === "create") await api.post("/bank-accounts", payload); else await api.put(`/bank-accounts/${row!.id}`, payload);
@@ -178,7 +181,14 @@ function BankAccountForm({ row, mode, banks, onSaved }: { row: BankAccount | nul
             </datalist>
           </div>
         </div>
-        <div><label style={label}>Chủ tài khoản</label><input value={holder ?? ""} onChange={(e) => setHolder(e.target.value)} style={input} /></div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div><label style={label}>Chủ tài khoản</label><input value={holder ?? ""} onChange={(e) => setHolder(e.target.value)} style={input} /></div>
+          <div><label style={label}>Tỉnh / TP</label><input value={province ?? ""} onChange={(e) => setProvince(e.target.value)} style={input} /></div>
+        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: "12.5px" }}>
+          <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} style={{ width: 16, height: 16, accentColor: "var(--tk-primary)" }} />
+          Tài khoản mặc định (tự lấy lên chứng từ thu/chi tiền gửi)
+        </label>
         <div><label style={label}>Tài khoản kế toán (112x)</label>
           <select value={glId} onChange={(e) => setGlId(e.target.value)} style={input}>
             <option value="">— Không gắn —</option>

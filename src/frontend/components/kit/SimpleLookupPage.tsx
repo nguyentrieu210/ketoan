@@ -17,9 +17,11 @@ import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@/components/
 export type LookupFieldOption = { value: string; label: string };
 export type LookupField =
   | { key: string; label: string; kind: "text"; required?: boolean; placeholder?: string }
-  | { key: string; label: string; kind: "number"; required?: boolean }
+  | { key: string; label: string; kind: "number"; required?: boolean; suffix?: string }
   | { key: string; label: string; kind: "date"; required?: boolean }
-  | { key: string; label: string; kind: "select"; required?: boolean; options: LookupFieldOption[] };
+  | { key: string; label: string; kind: "select"; required?: boolean; options: LookupFieldOption[] }
+  | { key: string; label: string; kind: "checkbox"; required?: boolean }
+  | { key: string; label: string; kind: "parent"; required?: boolean }; // self-ref cây phân cấp (chọn cha)
 
 export type SimpleLookupPageProps = {
   title: string;
@@ -62,6 +64,7 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
     queryFn: () => api.get<ListResp>(apiPath, { q: q.trim() || undefined, limit: 500, ...fixedValues }),
   });
   const items = query.data?.items ?? [];
+  const byId = new Map(items.map((r) => [r.id, r])); // resolve parent_id → tên (cây phân cấp)
 
   async function doDelete() {
     if (!delTarget) return;
@@ -151,7 +154,7 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
                           <td style={{ ...td, color: "var(--tk-faint)", fontVariantNumeric: "tabular-nums" }}>{i + 1}</td>
                           <td style={{ ...td, fontWeight: 600, color: "var(--tk-primary)", fontVariantNumeric: "tabular-nums", fontSize: "12.5px" }}>{r.code}</td>
                           <td style={{ ...td, fontWeight: 500 }}>{r.name}</td>
-                          {fields.map((f) => <td key={f.key} style={{ ...td, color: "var(--tk-muted)" }}>{formatFieldValue(f, r[f.key])}</td>)}
+                          {fields.map((f) => <td key={f.key} style={{ ...td, color: "var(--tk-muted)" }}>{formatFieldValue(f, r[f.key], byId)}</td>)}
                           <td style={td}>
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 21, padding: "0 9px", borderRadius: 99, background: active ? "var(--tk-success-soft)" : "var(--tk-gray-soft)", color: active ? "var(--tk-success)" : "var(--tk-muted)", fontSize: 11, fontWeight: 600 }}>
                               <span style={{ width: 6, height: 6, borderRadius: 99, background: "currentColor" }} />{active ? "Đang dùng" : "Ngừng dùng"}
@@ -195,6 +198,7 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
             fixedValues={fixedValues}
             mode={form.mode}
             row={form.row}
+            parentOptions={items}
             onSaved={() => { setForm(null); void qc.invalidateQueries({ queryKey: [queryKey] }); }}
           />
         )}
@@ -216,16 +220,18 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
   );
 }
 
-function formatFieldValue(f: LookupField, v: unknown): string {
+function formatFieldValue(f: LookupField, v: unknown, byId?: Map<string, Row>): string {
+  if (f.kind === "checkbox") return Number(v) === 1 ? "✓" : "—";
   if (v === null || v === undefined || v === "") return "—";
+  if (f.kind === "parent") return byId?.get(String(v))?.name ?? "—";
   if (f.kind === "select") return f.options.find((o) => o.value === v)?.label ?? String(v);
-  if (f.kind === "number") return Number(v).toLocaleString("vi-VN");
+  if (f.kind === "number") return `${Number(v).toLocaleString("vi-VN")}${f.suffix ? " " + f.suffix : ""}`;
   return String(v);
 }
 
-function LookupForm({ title, codeLabel, apiPath, fields, fixedValues, mode, row, onSaved }: {
+function LookupForm({ title, codeLabel, apiPath, fields, fixedValues, mode, row, parentOptions, onSaved }: {
   title: string; codeLabel: string; apiPath: string; fields: LookupField[]; fixedValues: Record<string, string>;
-  mode: "create" | "edit"; row: Row | null; onSaved: () => void;
+  mode: "create" | "edit"; row: Row | null; parentOptions: Row[]; onSaved: () => void;
 }) {
   const [code, setCode] = useState(row?.code ?? "");
   const [name, setName] = useState(row?.name ?? "");
@@ -246,7 +252,8 @@ function LookupForm({ title, codeLabel, apiPath, fields, fixedValues, mode, row,
     const payload: Record<string, unknown> = { code: code.trim(), name: name.trim(), status, note: note.trim() || null, ...fixedValues };
     for (const f of fields) {
       const raw = values[f.key];
-      payload[f.key] = raw === "" ? null : f.kind === "number" ? Number(raw) : raw;
+      if (f.kind === "checkbox") payload[f.key] = Number(raw) === 1 ? 1 : 0;
+      else payload[f.key] = raw === "" ? null : f.kind === "number" ? Number(raw) : raw;
     }
     try {
       if (mode === "create") await api.post(apiPath, payload);
@@ -270,26 +277,42 @@ function LookupForm({ title, codeLabel, apiPath, fields, fixedValues, mode, row,
       <div style={{ padding: 20, display: "grid", gap: 12, flex: 1 }}>
         <div><label style={label}>{codeLabel} *</label><input value={code} onChange={(e) => setCode(e.target.value)} style={input} /></div>
         <div><label style={label}>Tên *</label><input value={name} onChange={(e) => setName(e.target.value)} style={input} /></div>
-        {fields.map((f) => (
-          <div key={f.key}>
-            <label style={label}>{f.label}{f.required ? " *" : ""}</label>
-            {f.kind === "select" && (
-              <select value={values[f.key]} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} style={input}>
-                <option value="">— Chọn —</option>
-                {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-              </select>
-            )}
-            {(f.kind === "text" || f.kind === "number" || f.kind === "date") && (
-              <input
-                type={f.kind === "number" ? "number" : f.kind === "date" ? "date" : "text"}
-                value={values[f.key]}
-                placeholder={f.kind === "text" ? f.placeholder : undefined}
-                onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
-                style={input}
-              />
-            )}
-          </div>
-        ))}
+        {fields.map((f) => {
+          if (f.kind === "checkbox") {
+            return (
+              <label key={f.key} style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: "12.5px", color: "var(--tk-text)" }}>
+                <input type="checkbox" checked={Number(values[f.key]) === 1} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.checked ? "1" : "0" }))} style={{ width: 16, height: 16, accentColor: "var(--tk-primary)" }} />
+                {f.label}
+              </label>
+            );
+          }
+          return (
+            <div key={f.key}>
+              <label style={label}>{f.label}{f.required ? " *" : ""}</label>
+              {f.kind === "parent" && (
+                <select value={values[f.key]} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} style={input}>
+                  <option value="">— Không (cấp gốc) —</option>
+                  {parentOptions.filter((o) => o.id !== row?.id).map((o) => <option key={o.id} value={o.id}>{o.code} - {o.name}</option>)}
+                </select>
+              )}
+              {f.kind === "select" && (
+                <select value={values[f.key]} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} style={input}>
+                  <option value="">— Chọn —</option>
+                  {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              )}
+              {(f.kind === "text" || f.kind === "number" || f.kind === "date") && (
+                <input
+                  type={f.kind === "number" ? "number" : f.kind === "date" ? "date" : "text"}
+                  value={values[f.key]}
+                  placeholder={f.kind === "text" ? f.placeholder : undefined}
+                  onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
+                  style={input}
+                />
+              )}
+            </div>
+          );
+        })}
         <div><label style={label}>Ghi chú</label><textarea value={note ?? ""} onChange={(e) => setNote(e.target.value)} rows={2} style={{ ...input, height: "auto", padding: "8px 10px", resize: "vertical" }} /></div>
         <div>
           <label style={label}>Trạng thái</label>

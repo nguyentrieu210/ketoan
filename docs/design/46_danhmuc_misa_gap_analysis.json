@@ -1,0 +1,653 @@
+{
+  "generated": "2026-07-09",
+  "synthesis": {
+    "improvements": [
+      {
+        "danh_muc": "Khách hàng (parties customer)",
+        "gaps": [
+          "Là tổ chức/cá nhân (quyết định bố cục MST vs CCCD)",
+          "Là nhà cung cấp - dual role dùng chung 1 mã",
+          "Nhóm khách hàng (party_groups) chưa gắn vào parties",
+          "Nhân viên bán hàng phụ trách (báo cáo doanh số NVBH)",
+          "Điều khoản thanh toán: thời hạn nợ (số ngày) + hạn mức nợ + cảnh báo vượt",
+          "Đối tượng nội bộ / tổng công ty - chi nhánh (hợp nhất)",
+          "Nhiều người liên hệ, nhiều TK ngân hàng, nhiều địa chỉ giao hàng",
+          "Email/người nhận hóa đơn điện tử",
+          "Tên nước ngoài / viết tắt",
+          "Tự sinh mã theo quy tắc + lookup thông tin theo MST"
+        ],
+        "proposed_fields": [
+          "parties.is_organization INTEGER nullable",
+          "parties.is_supplier INTEGER nullable (dual role)",
+          "parties.group_id INTEGER nullable FK party_groups",
+          "parties.salesperson_id INTEGER nullable FK parties(employee)",
+          "parties.is_internal INTEGER nullable",
+          "parties.credit_limit INTEGER nullable (VND)",
+          "parties.payment_days INTEGER nullable",
+          "parties.payment_term_id INTEGER nullable FK payment_terms",
+          "parties.foreign_name TEXT nullable",
+          "parties.short_name TEXT nullable",
+          "parties.invoice_email TEXT nullable",
+          "child table party_contacts / party_bank_accounts / party_addresses (bảng mới)"
+        ],
+        "priority": "P0",
+        "destructive": false,
+        "effort": "M",
+        "recommendation": "ADD COLUMN nullable trên parties cho toàn bộ scalar (dual-role, group, hạn mức nợ, điều khoản TT, nội bộ). Contacts/bank/address nhiều dòng tách bảng con mới (non-destructive). Ưu tiên trước hạn mức nợ + nhóm KH vì giá trị cảnh báo công nợ cao."
+      },
+      {
+        "danh_muc": "Nhà cung cấp (parties supplier)",
+        "gaps": [
+          "Là khách hàng - dual role 2 chiều",
+          "Nhóm nhà cung cấp (bắt buộc ở MISA) chưa gắn",
+          "Điều khoản thanh toán (số ngày nợ) theo dõi hạn công nợ NCC",
+          "Tài khoản công nợ ngầm định 331",
+          "Đối tượng nội bộ (loại trừ giao dịch nội bộ)",
+          "Nhiều TK ngân hàng / địa chỉ giao hàng / người liên hệ"
+        ],
+        "proposed_fields": [
+          "parties.is_customer INTEGER nullable",
+          "parties.ap_account_id INTEGER nullable FK accounts (331)",
+          "parties.group_id / payment_days / is_internal (dùng chung với KH)"
+        ],
+        "priority": "P0",
+        "destructive": false,
+        "effort": "S",
+        "recommendation": "Tận dụng cùng các cột đã thêm cho Khách hàng (parties dùng chung). Chỉ cần thêm ap_account_id để gán TK 331 ngầm định. Dual-role dùng chung is_customer/is_supplier là một cặp cờ trên cùng bản ghi."
+      },
+      {
+        "danh_muc": "Nhân viên (parties employee)",
+        "gaps": [
+          "Thông tin cá nhân: CMND/CCCD, ngày sinh, giới tính, phòng ban, chức danh",
+          "Thông tin lương: lương thỏa thuận, hệ số lương, lương đóng bảo hiểm, số người phụ thuộc",
+          "Thuế TNCN: MST cá nhân, loại hợp đồng",
+          "Người phụ thuộc giảm trừ gia cảnh (danh sách)",
+          "TK ngân hàng chi lương",
+          "Dual-role là KH / NCC"
+        ],
+        "proposed_fields": [
+          "parties.id_number TEXT nullable",
+          "parties.birth_date TEXT nullable",
+          "parties.gender TEXT nullable",
+          "parties.department TEXT nullable",
+          "parties.job_title TEXT nullable",
+          "parties.personal_tax_code TEXT nullable",
+          "parties.contract_type TEXT nullable",
+          "parties.agreed_salary INTEGER nullable",
+          "parties.salary_coefficient INTEGER nullable (x1000)",
+          "parties.insurance_salary INTEGER nullable",
+          "parties.dependents_count INTEGER nullable",
+          "parties.bank_account TEXT nullable",
+          "child table employee_dependents (bảng mới)"
+        ],
+        "priority": "P1",
+        "destructive": false,
+        "effort": "M",
+        "recommendation": "ADD COLUMN nullable trên parties; các cột lương phục vụ trực tiếp module Payroll/Tạm ứng đang dùng. Người phụ thuộc tách bảng con. Chú ý hệ số lương lưu scale integer (x1000) do tiền INTEGER."
+      },
+      {
+        "danh_muc": "Vật tư hàng hóa (inventory_items)",
+        "gaps": [
+          "Tính chất VTHH (HH/NVL/CCDC/Thành phẩm/Dịch vụ/Combo) - hiện không phân loại",
+          "Nhóm VTHH (item_groups) chưa gắn",
+          "Cờ theo dõi tồn kho (dịch vụ không theo dõi)",
+          "TK ngầm định linh hoạt: kho 152/153/155/156, doanh thu 511, giá vốn 632, chi phí (đang hardcode 156/632)",
+          "Đơn giá bán mặc định + thuế suất GTGT mặc định",
+          "Đơn vị tính là text tự do - chưa FK units, chưa có ĐVT quy đổi",
+          "Tồn tối thiểu (cảnh báo)",
+          "Nhà cung cấp mặc định",
+          "Diễn giải khi mua/bán",
+          "Theo dõi lô/HSD/serial, định mức NVL (BOM) cho thành phẩm"
+        ],
+        "proposed_fields": [
+          "inventory_items.group_id INTEGER nullable FK item_groups",
+          "inventory_items.item_type TEXT nullable (goods/material/tool/finished/service/combo)",
+          "inventory_items.track_inventory INTEGER nullable",
+          "inventory_items.unit_id INTEGER nullable FK units",
+          "inventory_items.sale_price INTEGER nullable",
+          "inventory_items.vat_rate TEXT nullable",
+          "inventory_items.min_stock INTEGER nullable",
+          "inventory_items.gl_inventory_account TEXT nullable",
+          "inventory_items.gl_revenue_account TEXT nullable",
+          "inventory_items.gl_cogs_account TEXT nullable",
+          "inventory_items.default_supplier_id INTEGER nullable",
+          "inventory_items.purchase_desc / sale_desc TEXT nullable",
+          "child tables item_uom_conversions, item_bom (bảng mới)"
+        ],
+        "priority": "P0",
+        "destructive": false,
+        "effort": "L",
+        "recommendation": "Việc giá trị cao nhất: thêm item_type + group_id + TK ngầm định (511/632/kho) + vat_rate + sale_price qua ADD COLUMN nullable, giữ default 156/632 khi cột NULL để không phá dữ liệu cũ. ĐVT quy đổi và BOM tách bảng con làm sau (đó là phần L)."
+      },
+      {
+        "danh_muc": "Nhóm vật tư hàng hóa (item_groups)",
+        "gaps": [
+          "Cây phân cấp cha-con (parent_id) - hiện phẳng",
+          "Chưa gắn vào inventory_items (group_id)"
+        ],
+        "proposed_fields": [
+          "item_groups.parent_id INTEGER nullable (self FK)"
+        ],
+        "priority": "P1",
+        "destructive": false,
+        "effort": "S",
+        "recommendation": "ADD COLUMN parent_id nullable để lên cây; đồng thời wire inventory_items.group_id. Quick win, đi kèm với mở rộng VTHH."
+      },
+      {
+        "danh_muc": "Kho (warehouses)",
+        "gaps": [
+          "Cây phân cấp kho tổng - kho con (parent_id)",
+          "Địa chỉ kho",
+          "Chưa gắn vào stock_moves (hiện kho ngầm định đơn nhất, chưa đa kho)"
+        ],
+        "proposed_fields": [
+          "warehouses.parent_id INTEGER nullable",
+          "warehouses.address TEXT nullable",
+          "stock_moves.warehouse_id INTEGER nullable FK warehouses"
+        ],
+        "priority": "P1",
+        "destructive": false,
+        "effort": "M",
+        "recommendation": "parent_id + address là ADD COLUMN đơn giản. Đa kho thực sự cần thêm warehouse_id vào stock_moves (nullable, default kho mặc định khi NULL) - phần này là M vì đụng logic tính giá xuất kho."
+      },
+      {
+        "danh_muc": "Đơn vị tính (units)",
+        "gaps": [
+          "Preload danh sách ĐVT cơ bản (cái, hộp, kg, m, bộ...)",
+          "Hệ số quy đổi (đúng chuẩn MISA nằm ở form VTHH, không phải ở đây)"
+        ],
+        "proposed_fields": [
+          "không cần thêm cột; seed dữ liệu mặc định"
+        ],
+        "priority": "P2",
+        "destructive": false,
+        "effort": "S",
+        "recommendation": "Gần như đủ. Chỉ cần seed sẵn ĐVT phổ biến và đảm bảo inventory_items.unit_id trỏ về đây. Hệ số quy đổi để ở item_uom_conversions của VTHH."
+      },
+      {
+        "danh_muc": "Nhóm khách hàng, nhà cung cấp (party_groups)",
+        "gaps": [
+          "Cây phân cấp cha-con (parent_id)",
+          "Chưa gắn vào parties (group_id)"
+        ],
+        "proposed_fields": [
+          "party_groups.parent_id INTEGER nullable"
+        ],
+        "priority": "P1",
+        "destructive": false,
+        "effort": "S",
+        "recommendation": "ADD COLUMN parent_id + wire parties.group_id. Quick win, đi cùng mở rộng KH/NCC."
+      },
+      {
+        "danh_muc": "Ngân hàng (banks)",
+        "gaps": [
+          "Tên viết tắt (Vietcombank/VCB)",
+          "Logo",
+          "Preload danh sách ngân hàng VN phổ biến"
+        ],
+        "proposed_fields": [
+          "banks.short_name TEXT nullable",
+          "banks.logo_url TEXT nullable"
+        ],
+        "priority": "P2",
+        "destructive": false,
+        "effort": "S",
+        "recommendation": "ADD COLUMN short_name + seed preload danh sách bank VN để kế toán chọn nhanh. Logo optional."
+      },
+      {
+        "danh_muc": "Tài khoản ngân hàng (bank_accounts)",
+        "gaps": [
+          "Cờ đặt tài khoản ngầm định (mặc định lấy lên chứng từ thu/chi)",
+          "Tỉnh/thành phố mở TK",
+          "Kết nối ngân hàng điện tử (eBank) - out of scope trước mắt"
+        ],
+        "proposed_fields": [
+          "bank_accounts.is_default INTEGER nullable",
+          "bank_accounts.province TEXT nullable"
+        ],
+        "priority": "P1",
+        "destructive": false,
+        "effort": "S",
+        "recommendation": "Bảng đã phong phú. Chỉ thêm is_default để auto-fill chứng từ tiền gửi (giá trị dùng cao). eBank bỏ qua."
+      },
+      {
+        "danh_muc": "Khoản mục chi phí (expense_items)",
+        "gaps": [
+          "Cây phân cấp cha-con (parent_id)",
+          "Tính chất trực tiếp/gián tiếp (phân bổ)",
+          "Loại chi phí sản xuất TT133 (621 NVLTT / 622 NCTT / 627 SXC) cho giá thành",
+          "Chưa gắn lên dòng chứng từ (voucher_lines chưa có expense_item_id)"
+        ],
+        "proposed_fields": [
+          "expense_items.parent_id INTEGER nullable",
+          "expense_items.cost_nature TEXT nullable (direct/indirect)",
+          "expense_items.production_cost_type TEXT nullable (621/622/627)",
+          "accounting_voucher_lines.expense_item_id INTEGER nullable FK"
+        ],
+        "priority": "P1",
+        "destructive": false,
+        "effort": "M",
+        "recommendation": "ADD COLUMN nullable trên cả catalog và voucher_lines. Giá trị chính là gắn được expense_item_id lên dòng chứng từ để lên báo cáo chi phí theo khoản mục - hiện catalog đang mồ côi."
+      },
+      {
+        "danh_muc": "Đối tượng tập hợp chi phí (cost_centers)",
+        "gaps": [
+          "Loại đối tượng (Phân xưởng/Sản phẩm/Công đoạn/Quy trình SX)",
+          "Cây phân cấp cha-con (parent_id)",
+          "Gắn sản phẩm/thành phẩm liên quan (tính giá thành 1-1)",
+          "cost_center_id trên voucher_lines đang nullable CHƯA dùng - cần kích hoạt trên FE"
+        ],
+        "proposed_fields": [
+          "cost_centers.object_type TEXT nullable (workshop/product/stage/process)",
+          "cost_centers.parent_id INTEGER nullable",
+          "cost_centers.product_item_id INTEGER nullable FK inventory_items"
+        ],
+        "priority": "P1",
+        "destructive": false,
+        "effort": "M",
+        "recommendation": "ADD COLUMN object_type + parent_id. Ưu tiên kích hoạt cost_center_id (đã có sẵn cột) lên UI nhập chứng từ để bắt đầu tập hợp chi phí - đây là phần cho ROI nhanh mà không cần đổi schema."
+      },
+      {
+        "danh_muc": "Điều khoản thanh toán (payment_terms)",
+        "gaps": [
+          "Số ngày được nợ (tính ngày đến hạn công nợ)",
+          "Thời hạn được hưởng chiết khấu thanh toán sớm",
+          "Tỷ lệ chiết khấu (%)"
+        ],
+        "proposed_fields": [
+          "payment_terms.due_days INTEGER nullable",
+          "payment_terms.discount_days INTEGER nullable",
+          "payment_terms.discount_rate INTEGER nullable (x100 hoặc bp)"
+        ],
+        "priority": "P1",
+        "destructive": false,
+        "effort": "S",
+        "recommendation": "ADD COLUMN 3 field số. Khi có due_days thì chứng từ bán/mua tự tính ngày đến hạn - đây là lý do chính danh mục này tồn tại; hiện chỉ có code/name là vô dụng. Kết nối với parties.payment_term_id."
+      },
+      {
+        "danh_muc": "Loại tiền (currencies)",
+        "gaps": [
+          "Cách đọc số thành chữ tiếng Việt (tiền tệ + tiền lẻ)",
+          "Cách đọc tiếng Anh (chứng từ song ngữ)",
+          "Số chữ số thập phân theo loại tiền",
+          "exchange_rate INTEGER có thể mất chính xác với tỷ giá ngoại tệ lẻ (out of scope)"
+        ],
+        "proposed_fields": [
+          "currencies.read_as_vi TEXT nullable",
+          "currencies.read_as_en TEXT nullable",
+          "currencies.decimal_places INTEGER nullable"
+        ],
+        "priority": "P2",
+        "destructive": false,
+        "effort": "S",
+        "recommendation": "ADD COLUMN cho đọc chữ + decimal_places phục vụ in chứng từ. Không đụng exchange_rate (tránh phá dữ liệu tiền INTEGER hiện có)."
+      },
+      {
+        "danh_muc": "Mục thu/chi (cashflow_categories)",
+        "gaps": [
+          "Cờ khoản phát sinh định kỳ hàng tháng (dự báo dòng tiền)",
+          "Bảo vệ mục mặc định không cho xóa (chỉ ngừng dùng)"
+        ],
+        "proposed_fields": [
+          "cashflow_categories.is_recurring INTEGER nullable"
+        ],
+        "priority": "P2",
+        "destructive": false,
+        "effort": "S",
+        "recommendation": "Đã có direction (in/out) là phần cốt lõi. Thêm is_recurring để dự báo dòng tiền định kỳ + seed các mục phổ biến, đánh dấu is_system để chặn xóa."
+      }
+    ],
+    "quick_wins": [
+      "parent_id nullable cho item_groups, party_groups, warehouses, expense_items, cost_centers (lên cây phân cấp) + wire group_id vào inventory_items/parties",
+      "payment_terms: thêm due_days/discount_days/discount_rate để tự tính ngày đến hạn công nợ",
+      "bank_accounts: thêm is_default để auto-fill chứng từ thu/chi tiền gửi",
+      "banks: thêm short_name + seed preload danh sách ngân hàng VN",
+      "currencies: thêm read_as_vi/read_as_en/decimal_places cho in chứng từ",
+      "cashflow_categories: thêm is_recurring + seed mục mặc định (is_system chặn xóa)",
+      "units: seed sẵn ĐVT phổ biến và trỏ inventory_items.unit_id về units",
+      "Kích hoạt cost_center_id (đã có sẵn cột nullable) lên UI nhập chứng từ - không cần đổi schema"
+    ],
+    "top_priorities": [
+      "Mở rộng bảng parties (ADD COLUMN nullable) cho KH/NCC/NV: dual-role is_customer/is_supplier, group_id, hạn mức nợ + payment_term, đối tượng nội bộ, và bộ field lương/thuế TNCN cho nhân viên",
+      "Mở rộng inventory_items: item_type (tính chất HH/NVL/CCDC/TP/DV), group_id, TK ngầm định linh hoạt (kho/511/632), vat_rate + sale_price - giữ default 156/632 khi NULL",
+      "Thêm parent_id cho toàn bộ danh mục factory (item_groups, party_groups, warehouses, expense_items, cost_centers) để có cây phân cấp như MISA",
+      "Wire các danh mục đang mồ côi vào dòng chứng từ: expense_item_id + kích hoạt cost_center_id trên accounting_voucher_lines, group_id vào parties/inventory_items",
+      "payment_terms due_days/discount + bank_accounts is_default: bật giá trị nghiệp vụ (tự tính hạn công nợ, auto-fill TK ngân hàng) với chi phí gần như bằng 0"
+    ]
+  },
+  "research": [
+    {
+      "danh_muc": "Khách hàng (Danh mục Khách hàng) - MISA AMIS Kế toán",
+      "misa_features": [
+        "Tự sinh mã khách hàng theo quy tắc thiết lập (không trùng)",
+        "Lấy thông tin tự động từ Mã số thuế qua dữ liệu cơ quan thuế (điền nhanh Tên, Địa chỉ)",
+        "Vừa là Khách hàng vừa là Nhà cung cấp: tích 'Là nhà cung cấp' để lưu đồng thời sang cả 2 danh sách",
+        "Nhóm khách hàng dạng cây phân cấp (danh mục Nhóm KH/NCC) để phân loại - lọc - báo cáo",
+        "Import danh sách khách hàng từ Excel; xuất khẩu danh sách ra Excel",
+        "Hạn mức nợ + thời hạn nợ, cảnh báo vượt hạn mức khi bán hàng/lập chứng từ",
+        "Đánh dấu đối tượng nội bộ / tổng công ty - chi nhánh phục vụ hợp nhất báo cáo",
+        "Khai báo nhiều người liên hệ, nhiều tài khoản ngân hàng, nhiều địa chỉ giao hàng",
+        "Thiết lập người/email nhận hóa đơn điện tử để gửi đúng người",
+        "Ngừng sử dụng (ẩn khỏi chứng từ/báo cáo) thay cho xóa; không xóa được KH đã phát sinh",
+        "Tùy chỉnh cột hiển thị trên danh sách; thiết lập danh mục KH dùng chung cho tập đoàn (đa chi nhánh)"
+      ],
+      "used_in": [
+        "Chứng từ bán hàng (hóa đơn/bán hàng hóa, dịch vụ trong nước & xuất khẩu)",
+        "Phiếu thu / Giấy báo có (thu tiền khách hàng)",
+        "Theo dõi công nợ phải thu khách hàng (sổ chi tiết, tổng hợp công nợ, đối chiếu)",
+        "Báo giá, đơn đặt hàng, hợp đồng bán",
+        "Hóa đơn điện tử (thông tin nhận hóa đơn/email)",
+        "Báo cáo doanh số theo khách hàng / nhóm khách hàng / nhân viên bán hàng",
+        "Bù trừ công nợ khi đối tượng vừa là KH vừa là NCC",
+        "Hợp nhất/loại trừ giao dịch nội bộ (đối tượng nội bộ, tổng công ty/chi nhánh)"
+      ],
+      "keToan_hien_tai": "bảng parties (party_type=customer). Field hiện có: code, name, tax_code, phone, email, address, status, note. FE PartiesPage bespoke."
+    },
+    {
+      "danh_muc": "Nhà cung cấp",
+      "misa_features": [
+        "Tự sinh mã nhà cung cấp theo quy tắc thiết lập (hoặc nhập tay)",
+        "Nút 'Lấy thông tin' tra cứu tự động Tên/Địa chỉ theo Mã số thuế từ dữ liệu cơ quan thuế",
+        "Nhập khẩu (import) danh sách NCC từ file Excel; và Xuất khẩu ra Excel",
+        "Một đối tượng vừa là Khách hàng vừa là Nhà cung cấp qua checkbox 'Là khách hàng'",
+        "Nhóm nhà cung cấp phân cấp dạng cây nhiều cấp để lọc/báo cáo",
+        "Điều khoản thanh toán (số ngày nợ) để theo dõi hạn thanh toán công nợ",
+        "Khai báo nhiều tài khoản ngân hàng và nhiều địa chỉ giao hàng cho một NCC",
+        "Đánh dấu đối tượng nội bộ (tổng công ty/chi nhánh) phục vụ hợp nhất, loại trừ giao dịch nội bộ",
+        "Ngừng sử dụng/Sử dụng lại để ẩn NCC không hoạt động mà vẫn giữ lịch sử",
+        "Thêm/Sửa/Xóa; cảnh báo khi ghi sổ chứng từ thiếu thông tin đối tượng"
+      ],
+      "used_in": [
+        "Chứng từ Mua hàng (mua hàng hóa/dịch vụ nhập kho, không qua kho, nhập khẩu)",
+        "Chứng từ mua có chiết khấu thương mại / hàng về trước hóa đơn về sau",
+        "Chi tiền / Ủy nhiệm chi / Séc trả tiền nhà cung cấp",
+        "Chứng từ công nợ, bù trừ công nợ, đối chiếu công nợ phải trả (TK 331)",
+        "Hóa đơn đầu vào (tự động hạch toán qua AVA), khấu trừ thuế GTGT đầu vào",
+        "Báo cáo tổng hợp/chi tiết công nợ phải trả nhà cung cấp, sổ chi tiết đối tượng"
+      ],
+      "keToan_hien_tai": "bảng parties (party_type=supplier). Field: code, name, tax_code, phone, email, address, status, note."
+    },
+    {
+      "danh_muc": "Nhân viên (thuộc nhóm danh mục Đối tượng: Khách hàng / Nhà cung cấp / Nhân viên) — MISA AMIS Kế toán",
+      "misa_features": [
+        "Tự động sinh mã nhân viên khi Cất (theo tùy chọn tự sinh mã)",
+        "Nút Cất / Cất và thêm để nhập liên tục nhiều nhân viên",
+        "Import (nhập khẩu) danh sách nhân viên hàng loạt từ file Excel",
+        "Xuất khẩu danh sách nhân viên ra Excel",
+        "Gộp nhân viên (hợp nhất nhiều bản ghi trùng thành một)",
+        "Ngừng theo dõi/Ngừng sử dụng nhân viên mà vẫn giữ lịch sử phát sinh",
+        "Vừa là nhân viên vừa là khách hàng / nhà cung cấp (checkbox, lưu đồng thời nhiều danh sách)",
+        "Đánh dấu Đối tượng nội bộ để loại trừ giao dịch khi hợp nhất báo cáo",
+        "Nhập MST tự động lấy thông tin từ cơ quan thuế (áp dụng cho đối tượng tổ chức)",
+        "Đa tab: Thông tin chung, Tiền lương, Thuế TNCN, Người phụ thuộc, Tài khoản ngân hàng",
+        "Đồng bộ khai báo phục vụ tính lương, quyết toán thuế TNCN và chi lương qua ngân hàng (MISA Bankhub)",
+        "Tùy chỉnh hiển thị cột trên danh sách nhân viên"
+      ],
+      "used_in": [
+        "Phân hệ Tiền lương: bảng chấm công, bảng tính lương, hạch toán lương",
+        "Chi lương qua ngân hàng / MISA Bankhub (lấy số tài khoản nhân viên)",
+        "Thuế TNCN: khấu trừ, bảng kê, quyết toán thuế TNCN",
+        "Tạm ứng / hoàn ứng cho nhân viên (TK 141) — chứng từ chi tiền, ủy nhiệm chi",
+        "Chứng từ chi/thu tiền mặt, tiền gửi có đối tượng là nhân viên",
+        "Công nợ phải thu/phải trả nhân viên (TK 334/141/331 tùy vai trò)",
+        "Chứng từ mua hàng/bán hàng nếu nhân viên đồng thời là NCC/khách hàng",
+        "Báo cáo công nợ, sổ chi tiết theo đối tượng"
+      ],
+      "keToan_hien_tai": "bảng parties (party_type=employee). Field: code, name, tax_code, phone, email, address, status, note. Dùng trong Payroll + Tạm ứng."
+    },
+    {
+      "danh_muc": "Vật tư hàng hóa (Vật tư, Hàng hóa, Dịch vụ) — MISA AMIS Kế toán",
+      "misa_features": [
+        "Tự sinh mã VTHH theo cấu hình",
+        "Nhân bản: tạo mã mới từ mã hiện có",
+        "Import khối từ file Excel",
+        "Nhiều đơn vị tính + hệ số quy đổi (nhân/chia) qua tab Đơn vị chuyển đổi",
+        "Nhóm VTHH dạng cây phân cấp nhiều cấp",
+        "6 tính chất: Hàng hóa / NVL / CCDC / Thành phẩm / Dịch vụ / Combo sản phẩm",
+        "Theo dõi tồn kho tối thiểu (cảnh báo dưới định mức)",
+        "Theo dõi theo Lô / Hạn sử dụng / Serial-IMEI (suy từ kiến thức)",
+        "Theo dõi thuộc tính qua Mã quy cách (màu, size...)",
+        "Định mức NVL cho Thành phẩm phục vụ tính giá thành",
+        "TK ngầm định (kho/doanh thu/giá vốn), đơn giá, thuế suất tự lấy lên chứng từ",
+        "Chiết khấu bán hàng theo bậc số lượng",
+        "Gắn Nhà cung cấp mặc định cho mã",
+        "Ngừng sử dụng từng mã hoặc hàng loạt (thực hiện hàng loạt), vẫn giữ trong báo cáo",
+        "Thiết lập danh mục VTHH dùng chung cho tập đoàn (đa chi nhánh/công ty)"
+      ],
+      "used_in": [
+        "Chứng từ mua hàng (Mua hàng, Mua hàng nhập kho, Hóa đơn mua)",
+        "Chứng từ bán hàng (Bán hàng, Hóa đơn bán, xuất hóa đơn)",
+        "Nhập kho / Xuất kho / Chuyển kho",
+        "Nhập tồn kho đầu kỳ",
+        "Tính giá thành (định mức NVL cho thành phẩm)",
+        "Báo cáo kho: tồn kho, nhập-xuất-tồn theo kho/mặt hàng",
+        "Sản xuất / Lệnh sản xuất, xuất NVL",
+        "Phiếu tính giá xuất kho"
+      ],
+      "keToan_hien_tai": "bảng inventory_items. Field: code, name, unit(text tự do), qty_on_hand, value_on_hand, avg_cost; TK kho 156 + giá vốn 632 ngầm định. FE KhoPage."
+    },
+    {
+      "danh_muc": "Nhóm vật tư, hàng hóa, dịch vụ",
+      "misa_features": [
+        "Cây phân cấp nhiều cấp (nhóm cha - nhóm con) qua trường Thuộc nhóm",
+        "Phần mềm có sẵn (mặc định) một số nhóm VTHH để dùng ngay, cho phép thêm/sửa/xóa theo nhu cầu",
+        "Thao tác Thêm, Sửa, Xóa, Ngừng sử dụng/Sử dụng lại nhóm",
+        "Lọc và tìm kiếm nhóm trên danh sách",
+        "Xuất khẩu danh sách nhóm ra Excel",
+        "Không có tự sinh mã nhóm và thường không có import Excel riêng cho danh mục nhóm (suy từ kiến thức chuẩn MISA)"
+      ],
+      "used_in": [
+        "Khai báo Vật tư, hàng hóa, dịch vụ (mỗi VTHH gán vào 1 nhóm qua trường Nhóm VTHH)",
+        "Lọc/phân loại danh sách vật tư hàng hóa",
+        "Báo cáo tồn kho, nhập-xuất-tồn theo nhóm VTHH",
+        "Báo cáo bán hàng/doanh thu theo nhóm hàng hóa",
+        "Chọn nhanh nhóm khi lập chứng từ nhập/xuất kho, bán hàng, mua hàng"
+      ],
+      "keToan_hien_tai": "bảng item_groups (factory). Field: code, name, status, note. CHƯA gắn vào inventory_items."
+    },
+    {
+      "danh_muc": "Kho (Vật tư hàng hóa \\ Kho) - MISA AMIS Kế toán",
+      "misa_features": [
+        "Tự sinh mã kho theo quy tắc thiết lập (sửa được)",
+        "Import danh sách kho từ file Excel",
+        "Cây phân cấp kho tổng - kho con (nhóm kho)",
+        "Nhân bản bản ghi kho để khai báo nhanh",
+        "Ngừng sử dụng/theo dõi kho thay vì xóa để bảo toàn lịch sử",
+        "Sửa/Xóa kho ở cột chức năng trên danh sách",
+        "Kho được tự động lấy lên các chứng từ nhập/xuất/mua/bán để quản lý tồn kho và tính giá xuất kho"
+      ],
+      "used_in": [
+        "Phiếu nhập kho",
+        "Phiếu xuất kho",
+        "Chuyển kho",
+        "Chứng từ mua hàng (nhập kho)",
+        "Chứng từ bán hàng (xuất kho)",
+        "Lắp ráp - tháo dỡ",
+        "Kiểm kê kho",
+        "Nhập số dư/tồn kho đầu kỳ",
+        "Báo cáo tồn kho, thẻ kho, tổng hợp nhập xuất tồn",
+        "Tính giá xuất kho"
+      ],
+      "keToan_hien_tai": "bảng warehouses (factory). Field: code, name, status, note. CHƯA gắn vào stock_moves (kho ngầm định đơn nhất)."
+    },
+    {
+      "danh_muc": "Đơn vị tính",
+      "misa_features": [
+        "Danh mục đơn giản: form Thêm mới chỉ có 1 trường chính là Tên đơn vị tính, KHÔNG có mã tự sinh, KHÔNG có cây phân cấp",
+        "Phần mềm thiết lập sẵn (mặc định) danh sách đơn vị tính cơ bản: cái, hộp, kg, m, bộ... để phục vụ khai báo Vật tư hàng hóa",
+        "Không hỗ trợ Import từ Excel cho riêng danh mục Đơn vị tính (chỉ khai báo thủ công từng đơn vị); có hỗ trợ Xuất khẩu ra Excel",
+        "KHÔNG theo dõi lô/serial/hạn dùng, KHÔNG hạn mức nợ, KHÔNG 'vừa KH vừa NCC' — các tính năng đó thuộc danh mục khác",
+        "Cơ chế nhiều đơn vị tính + hệ số quy đổi KHÔNG khai báo tại danh mục này mà được thiết lập trên form Vật tư, hàng hóa (chọn Đơn vị tính chính + các đơn vị chuyển đổi kèm hệ số quy đổi)",
+        "Có thể ngừng theo dõi/ngừng sử dụng đơn vị tính thay vì xóa (suy từ kiến thức chuẩn danh mục MISA)"
+      ],
+      "used_in": [
+        "Khai báo Vật tư, hàng hóa (chọn Đơn vị tính chính; với VTHH có ĐVT thì khai báo ĐVT chính, không có thì để trống)",
+        "Thiết lập nhiều đơn vị tính và hệ số quy đổi trên mã vật tư hàng hóa",
+        "Các chứng từ mua hàng, bán hàng, nhập/xuất kho (hiển thị ĐVT của mặt hàng)",
+        "Quản lý tồn kho, tính giá xuất kho và lập báo cáo kho",
+        "Đường dẫn khai báo: Các tiện ích và thiết lập > Quản lý danh mục > Vật tư hàng hóa > Đơn vị tính > Thêm mới"
+      ],
+      "keToan_hien_tai": "bảng units. Field: code, name, status, note. Wire datalist vào KhoPage (vẫn lưu text). CHƯA có hệ số quy đổi."
+    },
+    {
+      "danh_muc": "Nhóm khách hàng, nhà cung cấp",
+      "misa_features": [
+        "Cây phân cấp cha-con qua trường 'Thuộc nhóm' (nhóm mẹ chứa nhiều nhóm con nhiều cấp)",
+        "Mã nhóm do người dùng tự nhập, KHÔNG tự sinh mã (khác với danh mục Khách hàng/NCC)",
+        "Nhập khẩu từ Excel: tải file mẫu, dán dữ liệu rồi import hàng loạt",
+        "Xuất khẩu danh sách nhóm ra Excel",
+        "Sửa / Xóa nhóm đã khai báo",
+        "Ngừng theo dõi (deactive) thay vì xóa để giữ dữ liệu lịch sử",
+        "Suy từ kiến thức: có thể nhân bản (Cất & Thêm) để tạo nhanh nhiều nhóm tương tự"
+      ],
+      "used_in": [
+        "Danh mục Khách hàng (trường 'Nhóm khách hàng, nhà cung cấp' trên form khai báo KH)",
+        "Danh mục Nhà cung cấp (trường 'Nhóm' trên form khai báo NCC)",
+        "Lọc/nhóm số liệu trên báo cáo bán hàng, báo cáo mua hàng",
+        "Báo cáo công nợ phải thu theo nhóm khách hàng / công nợ phải trả theo nhóm nhà cung cấp",
+        "Thống kê, tìm kiếm và tổng hợp đối tượng theo nhóm"
+      ],
+      "keToan_hien_tai": "bảng party_groups (factory). Field: code, name, status, note. CHƯA gắn vào parties."
+    },
+    {
+      "danh_muc": "Ngân hàng",
+      "misa_features": [
+        "Phần mềm đã cài sẵn (preload) danh sách nhiều ngân hàng phổ biến tại VN; kế toán chỉ cần bổ sung/sửa cho phù hợp",
+        "Thêm mới / Sửa / Ngừng sử dụng ngân hàng (menu mũi tên trên từng dòng)",
+        "Xuất khẩu ra Excel danh sách ngân hàng để đối chiếu, lưu trữ (không có chức năng Import/nhập khẩu Excel cho danh mục này)",
+        "Không tự sinh mã ngân hàng — phân biệt bằng Tên/Tên viết tắt (khác các danh mục có Mã); đây là danh mục phẳng, không phân cấp cây",
+        "Tách biệt 2 lớp: 'Ngân hàng' (thực thể ngân hàng) và 'Tài khoản ngân hàng' (từng số TK cụ thể mở tại ngân hàng); khi khai báo Tài khoản ngân hàng phải chọn 1 ngân hàng từ danh mục này",
+        "Không theo dõi lô/serial/hạn dùng, không có nhiều ĐVT/hệ số quy đổi, không có hạn mức công nợ (không áp dụng cho danh mục ngân hàng)",
+        "Đường dẫn: Thiết lập (bánh răng) > Tiện ích & Thiết lập > Quản lý danh mục > Ngân hàng"
+      ],
+      "used_in": [
+        "Khai báo Tài khoản ngân hàng (mỗi số tài khoản gắn với 1 ngân hàng trong danh mục này)",
+        "Chứng từ Thu tiền gửi / Chi tiền gửi ngân hàng (nghiệp vụ Tiền gửi)",
+        "Ủy nhiệm chi, Séc/Lệnh chi, chuyển tiền nội bộ",
+        "Thông tin ngân hàng của Khách hàng/Nhà cung cấp (số TK nhận/chi tiền) và in trên hóa đơn, đề nghị thanh toán",
+        "Đối chiếu ngân hàng, sổ tiền gửi và các báo cáo liên quan tài khoản 112"
+      ],
+      "keToan_hien_tai": "bảng banks (factory). Field: code, name, status, note."
+    },
+    {
+      "danh_muc": "Tài khoản ngân hàng (Bank Account) — AMIS Kế toán",
+      "misa_features": [
+        "Xuất khẩu danh sách tài khoản ngân hàng ra Excel",
+        "Đặt tài khoản ngân hàng ngầm định (mặc định) tự điền khi lập chứng từ thu/chi tiền gửi",
+        "Chức năng Ngừng theo dõi/Ngừng sử dụng để ẩn TK không còn dùng mà vẫn giữ lịch sử",
+        "Sửa/khắc phục sai sót thông tin (sai số TK, tên ngân hàng, thiếu chi nhánh)",
+        "Kết nối ngân hàng điện tử (eBank) để lấy sao kê và đối chiếu/đối soát giao dịch tự động",
+        "Ràng buộc xóa: nếu TK đã phát sinh chứng từ (báo 'Đã có phát sinh') phải xử lý/xóa chứng từ liên quan trước khi xóa danh mục",
+        "Mỗi TK ngân hàng thường gắn 1 tài khoản kế toán chi tiết (112) để hạch toán riêng",
+        "Chọn tên ngân hàng từ danh sách ngân hàng dựng sẵn"
+      ],
+      "used_in": [
+        "Chứng từ Thu tiền gửi ngân hàng (thu tiền qua ngân hàng)",
+        "Chứng từ Chi tiền gửi ngân hàng (chi/ủy nhiệm chi)",
+        "Chứng từ Chuyển tiền nội bộ giữa các tài khoản",
+        "Nghiệp vụ nộp tiền vào tài khoản / rút tiền gửi",
+        "Đối chiếu/đối soát sao kê ngân hàng, hạch toán tiền gửi (TK 112)",
+        "Khai báo số dư đầu kỳ tiền gửi ngân hàng"
+      ],
+      "keToan_hien_tai": "bảng bank_accounts. Field: code(STK), name, bank_id(FK banks), branch, account_holder, currency, gl_account_id(FK accounts 112x), status, note. FE BankAccountsPage bespoke."
+    },
+    {
+      "danh_muc": "Khoản mục chi phí",
+      "misa_features": [
+        "Cây phân cấp cha-con: khai báo khoản mục cha rồi tạo khoản mục con để tổng hợp chi phí theo nhiều cấp",
+        "MISA tự gợi ý/sinh mã khoản mục kế tiếp nhưng cho phép sửa",
+        "Ngừng theo dõi (thay cho xóa) khoản mục không còn sử dụng; có thể theo dõi lại",
+        "Phân loại theo TT133: gán khoản mục vào loại chi phí sản xuất (NVLTT/NCTT/SXC) phục vụ tính giá thành",
+        "Sửa/xóa/ngừng theo dõi ngay trên danh sách qua cột Chức năng",
+        "Import khoản mục chi phí từ Excel và xuất khẩu danh sách (suy từ kiến thức - tính năng chung của danh mục MISA)",
+        "Đánh dấu tính chất trực tiếp/gián tiếp để phục vụ tập hợp và phân bổ chi phí (suy từ kiến thức)"
+      ],
+      "used_in": [
+        "Các chứng từ chi phí: Phiếu chi, Ủy nhiệm chi, Chứng từ nghiệp vụ khác",
+        "Mua hàng / Hóa đơn mua dịch vụ - chọn khoản mục chi phí cho từng dòng chi",
+        "Phân bổ chi phí trả trước (chi phí trả trước 242) và phân bổ chi phí chung",
+        "Tính giá thành sản phẩm/công trình - tập hợp chi phí theo khoản mục (NVLTT/NCTT/SXC)",
+        "Báo cáo chi phí theo khoản mục, báo cáo quản trị chi phí",
+        "Đối tượng phân tích chi phí song song với đối tượng tập hợp chi phí và công trình/dự án"
+      ],
+      "keToan_hien_tai": "bảng expense_items (factory). Field: code, name, status, note. Catalog độc lập, CHƯA gắn lên dòng chứng từ."
+    },
+    {
+      "danh_muc": "Đối tượng tập hợp chi phí",
+      "misa_features": [
+        "4 loại cố định do MISA cung cấp (Phân xưởng, Sản phẩm, Công đoạn, Quy trình sản xuất) - KHÔNG cho phép thêm loại mới",
+        "Cây phân cấp cha/con qua trường 'Thuộc' (khai báo nhanh đối tượng cha bằng nút dấu cộng)",
+        "Nhập khẩu (import) danh sách đối tượng THCP hàng loạt từ Excel",
+        "Xuất danh sách đối tượng THCP ra Excel",
+        "Thêm/Sửa/Xóa và ngừng theo dõi (ẩn) đối tượng",
+        "Gắn trực tiếp vào chứng từ chi phí và bảng tính giá thành để tập hợp/phân bổ chi phí"
+      ],
+      "used_in": [
+        "Chứng từ hạch toán chi phí sản xuất (TK 621/622/627, 154/631) - chọn đối tượng THCP để tập hợp chi phí",
+        "Bảng tính giá thành sản phẩm (các phương pháp: giản đơn, hệ số/tỷ lệ, định mức, phân bước...)",
+        "Nhập chi phí dở dang đầu kỳ cho từng đối tượng tập hợp chi phí",
+        "Phân bổ chi phí sản xuất chung theo đối tượng",
+        "Báo cáo giá thành và báo cáo chi phí theo đối tượng"
+      ],
+      "keToan_hien_tai": "bảng cost_centers (factory). Field: code, name, status, note. accounting_voucher_lines có cột cost_center_id nullable chưa dùng."
+    },
+    {
+      "danh_muc": "Điều khoản thanh toán",
+      "misa_features": [
+        "Thêm mới / Sửa / Cất (Lưu) điều khoản thanh toán",
+        "Ngừng theo dõi điều khoản không còn sử dụng (qua nút Sửa trên thanh công cụ) thay vì xóa",
+        "Xuất khẩu danh sách điều khoản ra Excel",
+        "Tự động tính ngày đến hạn công nợ từ Số ngày được nợ khi ghi nhận công nợ trên chứng từ",
+        "Tự động tính chiết khấu thanh toán sớm dựa trên Thời hạn được hưởng chiết khấu và Tỷ lệ chiết khấu khi hạch toán thu/chi tiền",
+        "Truy cập tại: Tiện ích/Thiết lập → Quản lý danh mục → Khác → Điều khoản thanh toán"
+      ],
+      "used_in": [
+        "Khai báo khách hàng (tab Điều khoản thanh toán) để theo dõi công nợ, dự báo dòng tiền thu",
+        "Khai báo nhà cung cấp (tab Điều khoản thanh toán) để theo dõi nợ đến hạn/quá hạn với NCC",
+        "Chứng từ bán hàng / hóa đơn bán hàng (gắn điều khoản để tính hạn thanh toán)",
+        "Chứng từ mua hàng (gắn điều khoản với phương thức Chưa thanh toán để theo dõi hạn trả NCC)",
+        "Hạch toán thu tiền khách hàng: tự tính chiết khấu thanh toán khi thu sớm trong hạn",
+        "Dự báo dòng tiền thu/chi/tồn quỹ trong tương lai"
+      ],
+      "keToan_hien_tai": "bảng payment_terms (factory). Field: code, name, status, note. CHƯA có số ngày đến hạn / chiết khấu."
+    },
+    {
+      "danh_muc": "Loại tiền (Loại tiền tệ) — MISA AMIS Kế toán",
+      "misa_features": [
+        "Có sẵn danh sách loại tiền mặc định (VND, USD...), cho phép bổ sung/sửa thêm",
+        "KHÔNG tự sinh mã — mã loại tiền do người dùng tự nhập (thường theo chuẩn ISO 3 ký tự)",
+        "Xuất khẩu ra Excel danh sách loại tiền",
+        "Ngừng sử dụng (ẩn loại tiền khỏi ô chọn thay vì xóa) qua nút ▼ cạnh 'Sửa'",
+        "Thiết lập cách đọc số tiền thành chữ (tiếng Việt và tiếng Anh) phục vụ in chứng từ đa/song ngữ",
+        "Cấu hình số chữ số thập phân theo từng loại tiền",
+        "Phục vụ hạch toán đa tiền tệ; đi kèm khai báo tỷ giá quy đổi khi dùng trên chứng từ",
+        "Truy cập tại: Các tiện ích và thiết lập \\ Quản lý danh mục \\ Khác \\ Loại tiền"
+      ],
+      "used_in": [
+        "Chứng từ thu/chi tiền mặt, tiền gửi ngân hàng bằng ngoại tệ",
+        "Chứng từ mua hàng / bán hàng / nhập khẩu bằng ngoại tệ (chọn loại tiền + nhập tỷ giá quy đổi)",
+        "Khai báo tài khoản có hạch toán ngoại tệ (1112, 1122, 1132, 131, 331...) khi tích 'Có hạch toán ngoại tệ'",
+        "Bảng tỷ giá / đánh giá lại chênh lệch tỷ giá cuối kỳ",
+        "Danh mục Khách hàng, Nhà cung cấp (loại tiền giao dịch mặc định)",
+        "In chứng từ, hóa đơn có phần đọc số tiền bằng chữ"
+      ],
+      "keToan_hien_tai": "bảng currencies. Field: code, name, symbol, exchange_rate(INTEGER VND/1 đơn vị), status, note."
+    },
+    {
+      "danh_muc": "Mục thu/chi (Mục thu chi) — dùng cho báo cáo/dự báo dòng tiền trong MISA AMIS Kế toán",
+      "misa_features": [
+        "MISA cài sẵn sẵn danh sách mục thu/chi phổ biến; các mục mặc định này KHÔNG xóa được (để đảm bảo số liệu báo cáo), chỉ có thể Ngừng sử dụng",
+        "Người dùng tự Thêm mục thu/chi mới; mục tự tạo mới được phép xóa",
+        "Có checkbox đánh dấu 'khoản phát sinh định kỳ hàng tháng' phục vụ dự báo dòng tiền",
+        "Danh mục dạng danh sách phẳng (không phân cấp cây cha-con) — suy từ kiến thức",
+        "Trang help không đề cập import Excel, theo dõi lô/serial/hạn dùng, nhiều ĐVT quy đổi hay hạn mức công nợ cho danh mục này (không áp dụng)"
+      ],
+      "used_in": [
+        "Báo cáo dòng tiền (Báo cáo lưu chuyển tiền tệ theo mục thu/chi)",
+        "Dự báo dòng tiền",
+        "Gắn trên chứng từ thu/chi tiền: Phiếu thu, Phiếu chi, Thu/Chi tiền gửi (Ủy nhiệm chi, Séc, giấy báo Nợ/Có) để phân loại mục đích dòng tiền — suy từ kiến thức"
+      ],
+      "keToan_hien_tai": "bảng cashflow_categories (factory). Field: code, name, direction(in/out), status, note. Dùng gợi ý phân loại dòng tiền B03."
+    }
+  ]
+}
