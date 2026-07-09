@@ -54,6 +54,9 @@ const ITEM_EXTRA = [
   "default_warehouse_id", "discount_account_id", "sale_return_account_id", "sales_discount_account_id",
   "fixed_purchase_price", "last_purchase_price", "import_tax_rate", "export_tax_rate", "ckmh_rate", "ttdb_group",
   "warranty_months", "origin", "purchase_desc", "sale_desc", "special_type", "tax_reduction",
+  // §4D — 5 trường mở rộng (0028)
+  "ext_label_1", "ext_value_1", "ext_label_2", "ext_value_2", "ext_label_3", "ext_value_3",
+  "ext_label_4", "ext_value_4", "ext_label_5", "ext_value_5",
 ] as const;
 const ITEM_COLS =
   "id, company_id, code, name, unit, inventory_account_id, cogs_account_id, qty_on_hand, value_on_hand, " +
@@ -146,6 +149,17 @@ const itemScalarShape = {
   sale_desc: z.string().trim().max(500).nullable().optional(),
   special_type: z.string().trim().max(64).nullable().optional(),
   tax_reduction: z.string().trim().max(64).nullable().optional(),
+  // §4D — 5 trường mở rộng (0028)
+  ext_label_1: z.string().trim().max(64).nullable().optional(),
+  ext_value_1: z.string().trim().max(255).nullable().optional(),
+  ext_label_2: z.string().trim().max(64).nullable().optional(),
+  ext_value_2: z.string().trim().max(255).nullable().optional(),
+  ext_label_3: z.string().trim().max(64).nullable().optional(),
+  ext_value_3: z.string().trim().max(255).nullable().optional(),
+  ext_label_4: z.string().trim().max(64).nullable().optional(),
+  ext_value_4: z.string().trim().max(255).nullable().optional(),
+  ext_label_5: z.string().trim().max(64).nullable().optional(),
+  ext_value_5: z.string().trim().max(255).nullable().optional(),
 };
 // Bảng con — chiết khấu bậc SL / ĐVT chuyển đổi / combo / multi-nhóm (replace-all).
 const childArraysShape = {
@@ -157,6 +171,7 @@ const childArraysShape = {
   uom_conversions: z.array(z.object({
     unit: z.string().trim().max(32).nullable().optional(),
     ratio: z.coerce.number().min(0).nullable().optional(),
+    operation: z.enum(["multiply", "divide"]).nullable().optional(),
   })).max(50).optional(),
   combo_details: z.array(z.object({
     component_item_id: z.string().trim().min(1).max(64),
@@ -192,8 +207,8 @@ function itemChildStmts(
     stmts.push(db.prepare("DELETE FROM item_uom_conversions WHERE company_id = ? AND item_id = ?").bind(companyId, itemId));
     for (const u of body.uom_conversions as Array<Record<string, unknown>>) {
       if (!u.unit) continue;
-      stmts.push(db.prepare("INSERT INTO item_uom_conversions (id, company_id, item_id, unit, ratio, created_at) VALUES (?,?,?,?,?,?)")
-        .bind(genId("uom"), companyId, itemId, u.unit, u.ratio ?? null, now));
+      stmts.push(db.prepare("INSERT INTO item_uom_conversions (id, company_id, item_id, unit, ratio, operation, created_at) VALUES (?,?,?,?,?,?,?)")
+        .bind(genId("uom"), companyId, itemId, u.unit, u.ratio ?? null, u.operation ?? "multiply", now));
     }
   }
   if (body.combo_details !== undefined) {
@@ -260,7 +275,7 @@ inventoryRoutes.get("/items/:id", requirePermission(RESOURCE, "view"), async (c)
   const item = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, id, companyId);
   if (!item) throw new ApiError("ITEM_NOT_FOUND", 404);
   const discount_tiers = await all(db, "SELECT id, qty_from, qty_to, discount_pct FROM item_discount_tiers WHERE company_id = ? AND item_id = ? ORDER BY qty_from ASC, created_at ASC", companyId, id);
-  const uom_conversions = await all(db, "SELECT id, unit, ratio FROM item_uom_conversions WHERE company_id = ? AND item_id = ? ORDER BY created_at ASC", companyId, id);
+  const uom_conversions = await all(db, "SELECT id, unit, ratio, operation FROM item_uom_conversions WHERE company_id = ? AND item_id = ? ORDER BY created_at ASC", companyId, id);
   const combo_details = await all(db, "SELECT id, component_item_id, qty FROM combo_details WHERE company_id = ? AND combo_item_id = ? ORDER BY created_at ASC", companyId, id);
   const groups = await all<{ group_id: string }>(db, "SELECT group_id FROM item_group_links WHERE company_id = ? AND item_id = ? ORDER BY created_at ASC", companyId, id);
   return ok(c, { item, discount_tiers, uom_conversions, combo_details, group_ids: groups.map((g) => g.group_id) });

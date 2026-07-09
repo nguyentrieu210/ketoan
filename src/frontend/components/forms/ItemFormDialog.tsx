@@ -39,7 +39,7 @@ type Unit = { id: string; code: string; name: string };
 type Warehouse = { id: string; code: string; name: string };
 type ItemLite = { id: string; code: string | null; name: string };
 type Tier = { qty_from: string; qty_to: string; discount_pct: string };
-type Conv = { unit: string; ratio: string };
+type Conv = { unit: string; ratio: string; operation: string };
 type ComboRow = { component_item_id: string; qty: string };
 
 const lb: CSSProperties = { display: "block", fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", marginBottom: 4 };
@@ -87,6 +87,8 @@ export function ItemFormDialog({ mode, itemId, initialType, onSaved, onClose, on
     discount_account_id: "", sale_return_account_id: "", sales_discount_account_id: "",
     fixed_purchase_price: "", sale_price: "", vat_rate: "", import_tax_rate: "", export_tax_rate: "",
     ckmh_rate: "", ttdb_group: "", default_supplier_id: "",
+    ext_label_1: "", ext_value_1: "", ext_label_2: "", ext_value_2: "", ext_label_3: "", ext_value_3: "",
+    ext_label_4: "", ext_value_4: "", ext_label_5: "", ext_value_5: "",
   });
   const [lastPurchase, setLastPurchase] = useState<number | null>(null);
   const [groupIds, setGroupIds] = useState<string[]>([]);
@@ -147,12 +149,15 @@ export function ItemFormDialog({ mode, itemId, initialType, onSaved, onClose, on
           sales_discount_account_id: s("sales_discount_account_id"), fixed_purchase_price: s("fixed_purchase_price"), sale_price: s("sale_price"),
           vat_rate: s("vat_rate"), import_tax_rate: s("import_tax_rate"), export_tax_rate: s("export_tax_rate"), ckmh_rate: s("ckmh_rate"),
           ttdb_group: s("ttdb_group"), default_supplier_id: s("default_supplier_id"),
+          ext_label_1: s("ext_label_1"), ext_value_1: s("ext_value_1"), ext_label_2: s("ext_label_2"), ext_value_2: s("ext_value_2"),
+          ext_label_3: s("ext_label_3"), ext_value_3: s("ext_value_3"), ext_label_4: s("ext_label_4"), ext_value_4: s("ext_value_4"),
+          ext_label_5: s("ext_label_5"), ext_value_5: s("ext_value_5"),
         });
         setLastPurchase(it.last_purchase_price == null ? null : Number(it.last_purchase_price));
         setGroupIds(r.group_ids ?? []);
         setTiers((r.discount_tiers ?? []).map((t) => ({ qty_from: t.qty_from == null ? "" : String(t.qty_from), qty_to: t.qty_to == null ? "" : String(t.qty_to), discount_pct: t.discount_pct == null ? "" : String(t.discount_pct) })));
         if ((r.discount_tiers ?? []).length) setDiscountMode("by_qty");
-        setConvs((r.uom_conversions ?? []).map((u) => ({ unit: u.unit == null ? "" : String(u.unit), ratio: u.ratio == null ? "" : String(u.ratio) })));
+        setConvs((r.uom_conversions ?? []).map((u) => ({ unit: u.unit == null ? "" : String(u.unit), ratio: u.ratio == null ? "" : String(u.ratio), operation: u.operation === "divide" ? "divide" : "multiply" })));
         setCombo((r.combo_details ?? []).map((cd) => ({ component_item_id: String(cd.component_item_id ?? ""), qty: cd.qty == null ? "" : String(cd.qty) })));
         setLoaded(true);
       })
@@ -184,8 +189,13 @@ export function ItemFormDialog({ mode, itemId, initialType, onSaved, onClose, on
       ckmh_rate: f.ckmh_rate.trim() || null, ttdb_group: f.ttdb_group.trim() || null, default_supplier_id: f.default_supplier_id || null,
       group_ids: groupIds,
       discount_tiers: discountMode === "by_qty" ? tiers.filter((t) => t.qty_from || t.discount_pct).map((t) => ({ qty_from: toNumOrNull(t.qty_from), qty_to: toNumOrNull(t.qty_to), discount_pct: toNumOrNull(t.discount_pct) })) : [],
-      uom_conversions: convs.filter((u) => u.unit.trim()).map((u) => ({ unit: u.unit.trim(), ratio: toNumOrNull(u.ratio) })),
+      uom_conversions: convs.filter((u) => u.unit.trim()).map((u) => ({ unit: u.unit.trim(), ratio: toNumOrNull(u.ratio), operation: u.operation === "divide" ? "divide" : "multiply" })),
       combo_details: isCombo ? combo.filter((cd) => cd.component_item_id).map((cd) => ({ component_item_id: cd.component_item_id, qty: toNumOrNull(cd.qty) })) : [],
+      ext_label_1: f.ext_label_1.trim() || null, ext_value_1: f.ext_value_1.trim() || null,
+      ext_label_2: f.ext_label_2.trim() || null, ext_value_2: f.ext_value_2.trim() || null,
+      ext_label_3: f.ext_label_3.trim() || null, ext_value_3: f.ext_value_3.trim() || null,
+      ext_label_4: f.ext_label_4.trim() || null, ext_value_4: f.ext_value_4.trim() || null,
+      ext_label_5: f.ext_label_5.trim() || null, ext_value_5: f.ext_value_5.trim() || null,
     };
     try {
       if (mode === "edit" && itemId) await api.put(`/inventory/items/${itemId}`, payload);
@@ -285,16 +295,21 @@ export function ItemFormDialog({ mode, itemId, initialType, onSaved, onClose, on
         {/* Đơn vị chuyển đổi */}
         <Section title="Đơn vị chuyển đổi">
           <MiniGrid
-            cols={["Đơn vị tính", "Hệ số quy đổi (× ĐVT chính)"]}
+            cols={["Đơn vị chuyển đổi", "Tỷ lệ chuyển đổi", "Phép tính"]}
             rows={convs}
-            onAdd={() => setConvs((a) => [...a, { unit: "", ratio: "" }])}
+            onAdd={() => setConvs((a) => [...a, { unit: "", ratio: "", operation: "multiply" }])}
             onClear={() => setConvs([])}
             onRemove={(i) => setConvs((a) => a.filter((_, j) => j !== i))}
             render={(u, i) => [
               <input key="a" value={u.unit} onChange={(e) => setConvs((a) => a.map((x, j) => j === i ? { ...x, unit: e.target.value } : x))} placeholder="thùng, lốc…" style={fi} />,
               <input key="b" value={u.ratio} onChange={(e) => setConvs((a) => a.map((x, j) => j === i ? { ...x, ratio: e.target.value } : x))} placeholder="VD 24" style={fiNum} />,
+              <select key="c" value={u.operation} onChange={(e) => setConvs((a) => a.map((x, j) => j === i ? { ...x, operation: e.target.value } : x))} style={fi}>
+                <option value="multiply">Phép nhân (×)</option>
+                <option value="divide">Phép chia (÷)</option>
+              </select>,
             ]}
           />
+          <div style={{ marginTop: 6, fontSize: "11px", color: "var(--tk-faint)" }}>Phép nhân: 1 ĐVT chuyển đổi = tỷ lệ × ĐVT chính (VD 1 thùng = 24 lon). Phép chia: 1 ĐVT chính = tỷ lệ × ĐVT chuyển đổi.</div>
         </Section>
 
         {/* Combo — mặt hàng chi tiết */}
@@ -316,6 +331,21 @@ export function ItemFormDialog({ mode, itemId, initialType, onSaved, onClose, on
             />
           </Section>
         )}
+
+        {/* Thông tin bổ sung — 5 trường mở rộng */}
+        <Section title="Thông tin bổ sung">
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {([1, 2, 3, 4, 5] as const).map((n) => {
+              const lk = `ext_label_${n}` as keyof typeof f; const vk = `ext_value_${n}` as keyof typeof f;
+              return (
+                <div key={n} style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 10 }}>
+                  <input value={f[lk]} onChange={(e) => set({ [lk]: e.target.value } as Partial<typeof f>)} placeholder={`Tên trường ${n}`} style={{ ...fi, fontWeight: 600 }} />
+                  <input value={f[vk]} onChange={(e) => set({ [vk]: e.target.value } as Partial<typeof f>)} placeholder="Giá trị" style={fi} />
+                </div>
+              );
+            })}
+          </div>
+        </Section>
       </div>
       )}
 
