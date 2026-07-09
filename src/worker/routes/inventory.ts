@@ -375,6 +375,20 @@ inventoryRoutes.get("/stock", requirePermission(RESOURCE, "view"), async (c) => 
   return ok(c, { items: rows });
 });
 
+// GET /warehouse-stock?warehouse_id — tồn mọi hàng trong 1 kho (cho kiểm kê).
+inventoryRoutes.get("/warehouse-stock", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const warehouseId = c.req.query("warehouse_id");
+  if (!warehouseId) throw new ApiError("VALIDATION_ERROR", 400, "Thiếu warehouse_id.");
+  const rows = await all<{ item_id: string; qty_on_hand: number; value_on_hand: number }>(
+    db,
+    `SELECT item_id, qty_on_hand, value_on_hand FROM item_warehouse_stock WHERE company_id = ? AND warehouse_id = ?`,
+    companyId, warehouseId,
+  );
+  return ok(c, { items: rows });
+});
+
 // ===========================================================================
 // POST /receipt — nhập kho: Nợ 156 / Có nguồn = SL × đơn giá. Tồn += .
 // ===========================================================================
@@ -482,4 +496,147 @@ inventoryRoutes.post("/issue", requirePermission(RESOURCE, "post"), async (c) =>
   const updated = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ?`, item.id);
   await writeAudit(c.env.PLATFORM_DB, { action: "stock.issue", actor_user_id: user.id, target_type: "InventoryItem", target_id: item.id, company_id: companyId, after: { qty: body.qty, value, unit_cost: unitCost, warehouse_id: warehouseId }, ip: ipOf(c) });
   return ok(c, { item: updated, move: { move_type: "out", qty: body.qty, unit_cost: unitCost, value, qty_after: whQtyAfter, value_after: whValueAfter, warehouse_id: warehouseId }, voucher });
+});
+
+/** TK kho của 1 kho = warehouses.gl_account_id, fallback item.inventory_account_id. */
+async function warehouseGlAccount(db: D1Database, companyId: string, warehouseId: string, fallback: string): Promise<string> {
+  const w = await one<{ gl_account_id: string | null }>(db, "SELECT gl_account_id FROM warehouses WHERE id = ? AND company_id = ?", warehouseId, companyId);
+  return w?.gl_account_id || fallback;
+}
+
+// ===========================================================================
+// POST /transfer — CHUYỂN KHO (doc 49 §5): dời SL + giá trị BQGQ từ kho A → kho B.
+// Tổng tồn item KHÔNG đổi. GL chỉ sinh khi TK kho A ≠ TK kho B (Nợ B / Có A);
+// cùng TK → không hạch toán (thuần dời vật lý). 2 dòng stock_moves (out A, in B).
+// ===========================================================================
+const transferSchema = z.object({
+  item_id: z.string().min(1),
+  from_warehouse_id: z.string().min(1),
+  to_warehouse_id: z.string().min(1),
+  posting_date: z.string().regex(DATE_RE),
+  qty: z.number().positive(),
+  description: z.string().trim().max(500).nullable().optional(),
+});
+
+inventoryRoutes.post("/transfer", requirePermission(RESOURCE, "post"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const body = await parseBody(c, transferSchema);
+
+  const fromId = await resolveWarehouse(db, companyId, body.from_warehouse_id);
+  const toId = await resolveWarehouse(db, companyId, body.to_warehouse_id);
+  if (fromId === toId) throw new ApiError("VALIDATION_ERROR", 422, "Kho nguồn và kho đích phải khác nhau.");
+
+  const item = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, body.item_id, companyId);
+  if (!item) throw new ApiError("ITEM_NOT_FOUND", 404);
+
+  const fromWh = await getWhStock(db, companyId, item.id, fromId);
+  if (body.qty > fromWh.qty_on_hand + EPS) throw new ApiError("INSUFFICIENT_STOCK", 422, `Tồn kho nguồn không đủ (còn ${fromWh.qty_on_hand}).`);
+  const moveAll = Math.abs(body.qty - fromWh.qty_on_hand) < EPS;
+  const value = moveAll ? fromWh.value_on_hand : Math.round((fromWh.value_on_hand * body.qty) / fromWh.qty_on_hand);
+  const toWh = await getWhStock(db, companyId, item.id, toId);
+
+  // GL nếu 2 kho khác TK kho.
+  const fromAcc = await warehouseGlAccount(db, companyId, fromId, item.inventory_account_id);
+  const toAcc = await warehouseGlAccount(db, companyId, toId, item.inventory_account_id);
+  let voucher: { id: string; voucher_no: string | null } | null = null;
+  if (fromAcc !== toAcc && value > 0) {
+    await assertAccountsPostable(db, companyId, [toAcc, fromAcc]);
+    voucher = await postSimpleJV(db, companyId, user.id, body.posting_date, toAcc, fromAcc, value, null, null, `Chuyển kho: ${item.name}`);
+  }
+  const vid = voucher?.id ?? null;
+
+  const fromQtyAfter = fromWh.qty_on_hand - body.qty;
+  const fromValueAfter = fromWh.value_on_hand - value;
+  const toQtyAfter = toWh.qty_on_hand + body.qty;
+  const toValueAfter = toWh.value_on_hand + value;
+  const unitCost = Math.round(value / body.qty);
+  const now = nowIso();
+  const desc = body.description ?? `Chuyển kho ${item.name}`;
+  await db.batch([
+    db.prepare(`INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, warehouse_id, party_type, party_id, description, created_by, created_at)
+       VALUES (?,?,?, 'out', ?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(genId("smv"), companyId, item.id, body.posting_date, body.qty, unitCost, value, fromQtyAfter, fromValueAfter, vid, fromId, null, null, desc, user.id, now),
+    upsertWhStockStmt(db, companyId, item.id, fromId, fromQtyAfter, fromValueAfter, now, fromWh.id),
+    db.prepare(`INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, warehouse_id, party_type, party_id, description, created_by, created_at)
+       VALUES (?,?,?, 'in', ?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(genId("smv"), companyId, item.id, body.posting_date, body.qty, unitCost, value, toQtyAfter, toValueAfter, vid, toId, null, null, desc, user.id, now),
+    upsertWhStockStmt(db, companyId, item.id, toId, toQtyAfter, toValueAfter, now, toWh.id),
+  ]);
+
+  await writeAudit(c.env.PLATFORM_DB, { action: "stock.transfer", actor_user_id: user.id, target_type: "InventoryItem", target_id: item.id, company_id: companyId, after: { qty: body.qty, value, from: fromId, to: toId, posted: !!voucher }, ip: ipOf(c) });
+  return ok(c, { qty: body.qty, value, unit_cost: unitCost, from_warehouse_id: fromId, to_warehouse_id: toId, posted: !!voucher, voucher });
+});
+
+// ===========================================================================
+// POST /stocktake — KIỂM KÊ KHO (doc 49 §5): đếm thực tế → điều chỉnh thừa/thiếu.
+// Thừa (đếm > sổ): Nợ TK kho / Có 3381 (phải trả thừa). Thiếu: Nợ 1381 (thiếu chờ
+// xử lý) / Có TK kho. Mỗi dòng lệch sinh 1 JV + 1 stock_move; dòng không lệch bỏ qua.
+// ===========================================================================
+const stocktakeSchema = z.object({
+  warehouse_id: z.string().trim().max(64).nullable().optional(),
+  posting_date: z.string().regex(DATE_RE),
+  description: z.string().trim().max(500).nullable().optional(),
+  lines: z.array(z.object({
+    item_id: z.string().min(1),
+    counted_qty: z.number().min(0),
+  })).min(1).max(500),
+});
+
+inventoryRoutes.post("/stocktake", requirePermission(RESOURCE, "post"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const body = await parseBody(c, stocktakeSchema);
+  const warehouseId = await resolveWarehouse(db, companyId, body.warehouse_id);
+
+  const surplusAcc = await pickTarget(db, companyId, ["3381", "338"]);
+  const shortageAcc = await pickTarget(db, companyId, ["1381", "138"]);
+
+  const now = nowIso();
+  const adjusted: Array<{ item_id: string; diff: number; value: number; kind: "surplus" | "shortage" }> = [];
+  let surplusTotal = 0, shortageTotal = 0;
+
+  for (const line of body.lines) {
+    const item = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, line.item_id, companyId);
+    if (!item) continue;
+    const wh = await getWhStock(db, companyId, item.id, warehouseId);
+    const diff = line.counted_qty - wh.qty_on_hand;
+    if (Math.abs(diff) < EPS) continue;
+
+    // Đơn giá điều chỉnh = BQGQ kho (nếu có tồn), else BQGQ tổng item, else 0.
+    const unitCost = wh.qty_on_hand > EPS ? Math.round(wh.value_on_hand / wh.qty_on_hand)
+      : item.qty_on_hand > EPS ? Math.round(item.value_on_hand / item.qty_on_hand) : 0;
+    const value = Math.round(Math.abs(diff) * unitCost);
+    const isSurplus = diff > 0;
+
+    // GL (chỉ khi value > 0 & có TK đối ứng).
+    let voucher: { id: string } | null = null;
+    if (value > 0) {
+      const counter = isSurplus ? surplusAcc : shortageAcc;
+      if (!counter) throw new ApiError("TARGET_ACCOUNT_NOT_FOUND", 422, `Thiếu TK ${isSurplus ? "3381" : "1381"} để hạch toán kiểm kê.`);
+      await assertAccountsPostable(db, companyId, [item.inventory_account_id, counter.id]);
+      voucher = isSurplus
+        ? await postSimpleJV(db, companyId, user.id, body.posting_date, item.inventory_account_id, counter.id, value, null, null, `Kiểm kê thừa: ${item.name}`)
+        : await postSimpleJV(db, companyId, user.id, body.posting_date, counter.id, item.inventory_account_id, value, null, null, `Kiểm kê thiếu: ${item.name}`);
+    }
+
+    const whQtyAfter = wh.qty_on_hand + diff;
+    const whValueAfter = wh.value_on_hand + (isSurplus ? value : -value);
+    const itemQtyAfter = item.qty_on_hand + diff;
+    const itemValueAfter = item.value_on_hand + (isSurplus ? value : -value);
+    await db.batch([
+      db.prepare(`INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, warehouse_id, party_type, party_id, description, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .bind(genId("smv"), companyId, item.id, isSurplus ? "in" : "out", body.posting_date, Math.abs(diff), unitCost, value, whQtyAfter, whValueAfter, voucher?.id ?? null, warehouseId, null, null, `Kiểm kê ${isSurplus ? "thừa" : "thiếu"}: ${item.name}`, user.id, now),
+      upsertWhStockStmt(db, companyId, item.id, warehouseId, whQtyAfter, whValueAfter, now, wh.id),
+      db.prepare("UPDATE inventory_items SET qty_on_hand = ?, value_on_hand = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(itemQtyAfter, itemValueAfter, now, item.id, companyId),
+    ]);
+    adjusted.push({ item_id: item.id, diff, value, kind: isSurplus ? "surplus" : "shortage" });
+    if (isSurplus) surplusTotal += value; else shortageTotal += value;
+  }
+
+  await writeAudit(c.env.PLATFORM_DB, { action: "stock.stocktake", actor_user_id: user.id, target_type: "Warehouse", target_id: warehouseId, company_id: companyId, after: { adjusted: adjusted.length, surplusTotal, shortageTotal }, ip: ipOf(c) });
+  return ok(c, { warehouse_id: warehouseId, adjusted, surplus_total: surplusTotal, shortage_total: shortageTotal });
 });

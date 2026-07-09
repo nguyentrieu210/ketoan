@@ -12,7 +12,7 @@ import { ItemFormDialog, ITEM_TYPE_META, itemTypeLabel } from "@/components/form
  *   GET/POST /inventory/items · POST /inventory/receipt|issue · GET /inventory/ledger
  * ========================================================================== */
 
-type Item = { id: string; code: string | null; name: string; unit: string | null; qty_on_hand: number; value_on_hand: number; avg_cost: number; sale_price?: number | null; item_type?: string | null; min_stock?: number | null; vat_rate?: string | null; tax_reduction?: string | null };
+type Item = { id: string; code: string | null; name: string; unit: string | null; qty_on_hand: number; value_on_hand: number; avg_cost: number; sale_price?: number | null; item_type?: string | null; min_stock?: number | null; vat_rate?: string | null; tax_reduction?: string | null; track_inventory?: number | null };
 type Account = { id: string; account_number: string | null; account_name: string; is_group: number; status: string; deleted_at: string | null };
 type Move = { id: string; move_type: string; posting_date: string; qty: number; unit_cost: number; value: number; qty_after: number; value_after: number; description: string | null };
 
@@ -23,7 +23,7 @@ const taxRedBadge = (v?: string | null): string | null => (v === "reduce_vat_8" 
 export default function KhoPage() {
   const qc = useQueryClient();
   const currentId = useCompanyStore((s) => s.currentId);
-  const [modal, setModal] = useState<null | "receipt" | "issue">(null);
+  const [modal, setModal] = useState<null | "receipt" | "issue" | "transfer" | "stocktake">(null);
   const [ledgerItem, setLedgerItem] = useState<Item | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [itemForm, setItemForm] = useState<null | { mode: "create" | "edit"; itemId?: string; type: string }>(null);
@@ -62,6 +62,8 @@ export default function KhoPage() {
           <button onClick={() => setPickerOpen(true)} style={btn("var(--tk-surface)", "var(--tk-text)")}>+ Thêm</button>
           <button onClick={() => setModal("receipt")} style={btn("var(--tk-surface)", "var(--tk-success)")}>↓ Nhập kho</button>
           <button onClick={() => setModal("issue")} style={btn("var(--tk-primary)", "#fff")}>↑ Xuất kho</button>
+          <button onClick={() => setModal("transfer")} style={btn("var(--tk-surface)", "var(--tk-text)")}>⇄ Chuyển kho</button>
+          <button onClick={() => setModal("stocktake")} style={btn("var(--tk-surface)", "var(--tk-text)")}>☑ Kiểm kê</button>
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0,1fr))", gap: 14, marginTop: 14 }}>
@@ -133,6 +135,8 @@ export default function KhoPage() {
 
       {modal === "receipt" && <ReceiptForm items={items} accounts={accounts} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
       {modal === "issue" && <IssueForm items={items} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
+      {modal === "transfer" && <TransferForm items={items} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
+      {modal === "stocktake" && <StocktakeForm items={items} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
 
       {pickerOpen && <ItemTypePicker onPick={(type) => { setPickerOpen(false); setItemForm({ mode: "create", type }); }} onClose={() => setPickerOpen(false)} />}
 
@@ -277,6 +281,108 @@ function IssueForm({ items, onClose, onDone }: { items: Item[]; onClose: () => v
         </div>
       )}
       <Footer onClose={onClose} onSubmit={submit} busy={busy} label="Xuất kho" />
+    </Overlay>
+  );
+}
+
+/** Chuyển kho (doc 49 §5) — dời SL + giá trị BQGQ từ kho A → kho B. */
+function TransferForm({ items, onClose, onDone }: { items: Item[]; onClose: () => void; onDone: () => void }) {
+  const currentId = useCompanyStore((s) => s.currentId);
+  const [itemId, setItemId] = useState(""); const [fromWh, setFromWh] = useState(""); const [toWh, setToWh] = useState("");
+  const [qty, setQty] = useState(""); const [date, setDate] = useState(todayIso()); const [busy, setBusy] = useState(false);
+  const warehouses = useWarehouses();
+  const stockQuery = useQuery({
+    queryKey: ["inv-stock", itemId, currentId], enabled: !!itemId && !!currentId, retry: false,
+    queryFn: () => api.get<{ items: WhStock[] }>("/inventory/stock", { item_id: itemId }),
+  });
+  const whStocks = stockQuery.data?.items ?? [];
+  async function submit() {
+    if (!itemId) return toast.error("Chưa chọn hàng hóa.");
+    if (!fromWh || !toWh) return toast.error("Chọn đủ kho nguồn và kho đích.");
+    if (fromWh === toWh) return toast.error("Kho nguồn và kho đích phải khác nhau.");
+    if (toNum(qty) <= 0) return toast.error("Số lượng > 0.");
+    setBusy(true);
+    try {
+      const res = await api.post<{ posted: boolean }>("/inventory/transfer", { item_id: itemId, from_warehouse_id: fromWh, to_warehouse_id: toWh, posting_date: date, qty: toNum(qty) });
+      toast.success(res.posted ? "Đã chuyển kho (Nợ TK kho đích / Có TK kho nguồn)." : "Đã chuyển kho (cùng TK kho, không hạch toán).");
+      onDone();
+    } catch (e) { toast.error(voucherErrorMessage(e, "Không chuyển kho được.")); } finally { setBusy(false); }
+  }
+  return (
+    <Overlay onClose={onClose}>
+      <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 14 }}>Chuyển kho</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div style={{ gridColumn: "span 2" }}><label style={labelS}>Hàng hóa *</label><select value={itemId} onChange={(e) => setItemId(e.target.value)} style={inputS}><option value="">— Chọn —</option>{items.map((i) => <option key={i.id} value={i.id}>{i.code ? i.code + " - " : ""}{i.name} (tồn {fmtQty(i.qty_on_hand)})</option>)}</select></div>
+        <div><label style={labelS}>Kho nguồn *</label><select value={fromWh} onChange={(e) => setFromWh(e.target.value)} style={inputS}><option value="">— Chọn —</option>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} - {w.name}</option>)}</select></div>
+        <div><label style={labelS}>Kho đích *</label><select value={toWh} onChange={(e) => setToWh(e.target.value)} style={inputS}><option value="">— Chọn —</option>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} - {w.name}</option>)}</select></div>
+        <div><label style={labelS}>Số lượng *</label><input value={qty} onChange={(e) => setQty(e.target.value)} style={{ ...inputS, textAlign: "right" }} /></div>
+        <div><label style={labelS}>Ngày</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inputS} /></div>
+      </div>
+      {itemId && whStocks.length > 0 && <div style={{ marginTop: 8, fontSize: "11.5px", color: "var(--tk-faint)" }}>Tồn theo kho: {whStocks.map((s) => `${s.warehouse_code ?? "?"} ${fmtQty(s.qty_on_hand)}`).join(" · ")}</div>}
+      <div style={{ marginTop: 6, fontSize: "12px", color: "var(--tk-muted)" }}>Giá trị chuyển theo bình quân gia quyền kho nguồn. Tổng tồn không đổi; chỉ hạch toán khi 2 kho khác TK kho.</div>
+      <Footer onClose={onClose} onSubmit={submit} busy={busy} label="Chuyển kho" />
+    </Overlay>
+  );
+}
+
+/** Kiểm kê kho (doc 49 §5) — đếm thực tế theo kho → điều chỉnh thừa/thiếu (1381/3381). */
+function StocktakeForm({ items, onClose, onDone }: { items: Item[]; onClose: () => void; onDone: () => void }) {
+  const currentId = useCompanyStore((s) => s.currentId);
+  const [warehouse, setWarehouse] = useState(""); const [date, setDate] = useState(todayIso()); const [busy, setBusy] = useState(false);
+  const [counts, setCounts] = useState<Record<string, string>>({});
+  const warehouses = useWarehouses();
+  // Tồn từng mặt hàng tại kho đang chọn (để hiện sổ sách & mặc định đếm = sổ).
+  const stockQuery = useQuery({
+    queryKey: ["wh-stocktake", warehouse, currentId], enabled: !!warehouse && !!currentId, retry: false,
+    queryFn: () => api.get<{ items: Array<{ item_id: string; qty_on_hand: number }> }>("/inventory/warehouse-stock", { warehouse_id: warehouse }),
+  });
+  const bookByItem = new Map((stockQuery.data?.items ?? []).map((s) => [s.item_id, s.qty_on_hand]));
+  const tracked = items.filter((i) => i.track_inventory !== 0);
+  async function submit() {
+    if (!warehouse) return toast.error("Chưa chọn kho kiểm kê.");
+    const lines = tracked
+      .filter((i) => counts[i.id] !== undefined && counts[i.id] !== "")
+      .map((i) => ({ item_id: i.id, counted_qty: toNum(counts[i.id]) }));
+    if (lines.length === 0) return toast.error("Nhập số đếm thực tế cho ít nhất 1 mặt hàng.");
+    setBusy(true);
+    try {
+      const res = await api.post<{ adjusted: unknown[]; surplus_total: number; shortage_total: number }>("/inventory/stocktake", { warehouse_id: warehouse, posting_date: date, lines });
+      toast.success(`Kiểm kê xong: ${res.adjusted.length} điều chỉnh (thừa ${fmt(res.surplus_total)} · thiếu ${fmt(res.shortage_total)}).`);
+      onDone();
+    } catch (e) { toast.error(voucherErrorMessage(e, "Không kiểm kê được.")); } finally { setBusy(false); }
+  }
+  return (
+    <Overlay onClose={onClose} w={640}>
+      <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 14 }}>Kiểm kê kho</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div><label style={labelS}>Kho kiểm kê *</label><select value={warehouse} onChange={(e) => setWarehouse(e.target.value)} style={inputS}><option value="">— Chọn —</option>{warehouses.map((w) => <option key={w.id} value={w.id}>{w.code} - {w.name}</option>)}</select></div>
+        <div><label style={labelS}>Ngày</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inputS} /></div>
+      </div>
+      {warehouse && (
+        <div style={{ marginTop: 12, border: "1px solid var(--tk-border)", borderRadius: 8, overflow: "auto", maxHeight: "42vh" }}>
+          <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12.5px" }}>
+            <thead><tr>{["Hàng hóa", "Tồn sổ sách", "Đếm thực tế", "Lệch"].map((h, i) => <th key={i} style={{ position: "sticky", top: 0, padding: "7px 10px", background: "var(--tk-surface2)", borderBottom: "1px solid var(--tk-border)", textAlign: i === 0 ? "left" : "right", fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)" }}>{h}</th>)}</tr></thead>
+            <tbody>
+              {tracked.map((i) => {
+                const book = Number(bookByItem.get(i.id) ?? 0);
+                const cntStr = counts[i.id];
+                const diff = cntStr === undefined || cntStr === "" ? null : toNum(cntStr) - book;
+                return (
+                  <tr key={i.id}>
+                    <td style={{ padding: "5px 10px", borderBottom: "1px solid var(--tk-border)" }}>{i.code ? i.code + " - " : ""}{i.name}</td>
+                    <td style={{ padding: "5px 10px", borderBottom: "1px solid var(--tk-border)", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "var(--tk-muted)" }}>{fmtQty(book)}</td>
+                    <td style={{ padding: "3px 6px", borderBottom: "1px solid var(--tk-border)", textAlign: "right" }}><input value={cntStr ?? ""} onChange={(e) => setCounts((p) => ({ ...p, [i.id]: e.target.value }))} placeholder={fmtQty(book)} style={{ ...inputS, height: 28, textAlign: "right", width: 90 }} /></td>
+                    <td style={{ padding: "5px 10px", borderBottom: "1px solid var(--tk-border)", textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 600, color: diff == null || diff === 0 ? "var(--tk-faint)" : diff > 0 ? "var(--tk-success)" : "var(--tk-danger)" }}>{diff == null ? "—" : diff > 0 ? `+${fmtQty(diff)}` : fmtQty(diff)}</td>
+                  </tr>
+                );
+              })}
+              {tracked.length === 0 && <tr><td colSpan={4} style={{ padding: 18, textAlign: "center", color: "var(--tk-faint)" }}>Không có hàng hóa theo dõi tồn kho.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div style={{ marginTop: 8, fontSize: "12px", color: "var(--tk-muted)" }}>Thừa: Nợ TK kho / Có 3381. Thiếu: Nợ 1381 / Có TK kho. Chỉ mặt hàng nhập số đếm mới được xử lý.</div>
+      <Footer onClose={onClose} onSubmit={submit} busy={busy} label="Ghi sổ kiểm kê" />
     </Overlay>
   );
 }
