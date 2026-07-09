@@ -74,8 +74,32 @@ const schema = z.object({
   root_type: z.enum(["Asset", "Liability", "Equity", "Income", "Expense"]),
   parent_account_id: z.string().nullable(),
   is_group: z.boolean(),
+  // Khối 3 (0025): chi tiết TK 1:1 MISA.
+  nature: z.enum(["", "debit", "credit", "dual"]),
+  description: z.string(),
+  is_foreign_currency: z.boolean(),
+  english_name: z.string(),
+  chinese_name: z.string(),
+  korean_name: z.string(),
+  track_party: z.boolean(), track_cost_center: z.boolean(), track_sales_order: z.boolean(),
+  track_purchase_contract: z.boolean(), track_dept: z.boolean(), track_cashflow: z.boolean(),
+  track_bank_account: z.boolean(), track_project: z.boolean(), track_sales_contract: z.boolean(),
+  track_expense_item: z.boolean(), track_stat_code: z.boolean(),
 });
 type FormValues = z.infer<typeof schema>;
+
+const NATURES = [
+  { value: "", label: "— Chọn —" }, { value: "debit", label: "Dư Nợ" },
+  { value: "credit", label: "Dư Có" }, { value: "dual", label: "Lưỡng tính" },
+] as const;
+const TRACK_FLAGS: { key: keyof FormValues; label: string }[] = [
+  { key: "track_party", label: "Đối tượng" }, { key: "track_cost_center", label: "Đối tượng THCP" },
+  { key: "track_sales_order", label: "Đơn đặt hàng" }, { key: "track_purchase_contract", label: "Hợp đồng mua" },
+  { key: "track_dept", label: "Đơn vị" }, { key: "track_cashflow", label: "Mục thu/chi" },
+  { key: "track_bank_account", label: "Tài khoản ngân hàng" }, { key: "track_project", label: "Công trình" },
+  { key: "track_sales_contract", label: "Hợp đồng bán" }, { key: "track_expense_item", label: "Khoản mục CP" },
+  { key: "track_stat_code", label: "Mã thống kê" },
+];
 
 export type AccountFormDialogProps = {
   mode?: "create" | "edit";
@@ -113,6 +137,9 @@ export function AccountFormDialog({
   const qc = useQueryClient();
   const [submitting, setSubmitting] = useState(false);
 
+  const a = (account ?? {}) as Record<string, unknown>;
+  const flag0 = (k: string) => Number(a[k]) === 1;
+  const str0 = (k: string) => (a[k] == null ? "" : String(a[k]));
   const form = useForm<FormValues>({
     resolver: zodResolver(schema),
     defaultValues: {
@@ -121,6 +148,13 @@ export function AccountFormDialog({
       root_type: (account?.root_type as FormValues["root_type"]) ?? "Asset",
       parent_account_id: account?.parent_account_id ?? null,
       is_group: account ? account.is_group === 1 : defaultIsGroup,
+      nature: (str0("nature") as FormValues["nature"]) || "",
+      description: str0("description"), is_foreign_currency: flag0("is_foreign_currency"),
+      english_name: str0("english_name"), chinese_name: str0("chinese_name"), korean_name: str0("korean_name"),
+      track_party: flag0("track_party"), track_cost_center: flag0("track_cost_center"), track_sales_order: flag0("track_sales_order"),
+      track_purchase_contract: flag0("track_purchase_contract"), track_dept: flag0("track_dept"), track_cashflow: flag0("track_cashflow"),
+      track_bank_account: flag0("track_bank_account"), track_project: flag0("track_project"), track_sales_contract: flag0("track_sales_contract"),
+      track_expense_item: flag0("track_expense_item"), track_stat_code: flag0("track_stat_code"),
     },
   });
 
@@ -128,10 +162,12 @@ export function AccountFormDialog({
     register,
     control,
     handleSubmit,
+    reset,
     formState: { errors },
   } = form;
 
-  async function onSubmit(values: FormValues) {
+  async function onSubmit(values: FormValues, addNew = false) {
+    const b01 = (v: boolean) => (v ? 1 : 0);
     const payload = {
       account_code: values.account_number,
       account_number: values.account_number,
@@ -141,6 +177,17 @@ export function AccountFormDialog({
       parent_account_id: values.parent_account_id || null,
       is_group: values.is_group,
       status: account?.status ?? "active",
+      // Khối 3 (0025)
+      nature: values.nature || null,
+      description: values.description.trim() || null,
+      is_foreign_currency: b01(values.is_foreign_currency),
+      english_name: values.english_name.trim() || null,
+      chinese_name: values.chinese_name.trim() || null,
+      korean_name: values.korean_name.trim() || null,
+      track_party: b01(values.track_party), track_cost_center: b01(values.track_cost_center), track_sales_order: b01(values.track_sales_order),
+      track_purchase_contract: b01(values.track_purchase_contract), track_dept: b01(values.track_dept), track_cashflow: b01(values.track_cashflow),
+      track_bank_account: b01(values.track_bank_account), track_project: b01(values.track_project), track_sales_contract: b01(values.track_sales_contract),
+      track_expense_item: b01(values.track_expense_item), track_stat_code: b01(values.track_stat_code),
     };
     setSubmitting(true);
     try {
@@ -150,7 +197,8 @@ export function AccountFormDialog({
           : await api.post<{ item: AccountLite }>("/accounts", payload);
       toast.success(mode === "edit" ? "Đã cập nhật tài khoản." : "Đã tạo tài khoản.");
       void qc.invalidateQueries({ queryKey: ["accounts"] });
-      onSaved(res.item);
+      if (addNew && mode === "create") reset(); // giữ mở, xóa form để thêm tiếp
+      else onSaved(res.item);
     } catch (e) {
       toast.error(accountErrorMessage(e));
     } finally {
@@ -161,7 +209,7 @@ export function AccountFormDialog({
   return (
     <SheetContent
       side="right"
-      style={{ display: "flex", flexDirection: "column", gap: 0, padding: 0, width: 380, maxWidth: "100vw", background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "13.5px" }}
+      style={{ display: "flex", flexDirection: "column", gap: 0, padding: 0, width: 480, maxWidth: "100vw", background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "13.5px" }}
     >
       {/* Header */}
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 16px", borderBottom: "1px solid var(--tk-border)", flex: "none" }}>
@@ -171,7 +219,7 @@ export function AccountFormDialog({
         <SheetDescription style={{ fontSize: "11.5px", color: "var(--tk-faint)", margin: 0 }}>Hệ thống tài khoản</SheetDescription>
       </div>
 
-      <form onSubmit={handleSubmit(onSubmit)} style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+      <form onSubmit={handleSubmit((v) => onSubmit(v, false))} style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
         <div style={{ flex: 1, overflow: "auto", padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ display: "grid", gridTemplateColumns: "120px 1fr", gap: 10 }}>
             <div>
@@ -249,6 +297,57 @@ export function AccountFormDialog({
             />
             <div style={hint}>Bật nếu là TK cha; chỉ TK chi tiết mới được hạch toán trực tiếp.</div>
           </div>
+
+          {/* Tính chất + hạch toán ngoại tệ */}
+          <div style={{ display: "grid", gridTemplateColumns: "160px 1fr", gap: 10 }}>
+            <div>
+              <label style={lb}>Tính chất</label>
+              <Controller control={control} name="nature" render={({ field }) => (
+                <select value={field.value} onChange={(e) => field.onChange(e.target.value)} style={fi}>{NATURES.map((n) => <option key={n.value} value={n.value}>{n.label}</option>)}</select>
+              )} />
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, alignSelf: "end", height: 32, cursor: "pointer", fontSize: "12.5px" }}>
+              <Controller control={control} name="is_foreign_currency" render={({ field }) => (
+                <input type="checkbox" checked={field.value} onChange={(e) => field.onChange(e.target.checked)} style={{ width: 15, height: 15, accentColor: "var(--tk-primary)" }} />
+              )} />
+              Có hạch toán ngoại tệ
+            </label>
+          </div>
+
+          <div>
+            <label style={lb}>Diễn giải</label>
+            <textarea {...register("description")} rows={2} style={{ ...fi, height: "auto", padding: "7px 9px", resize: "vertical" }} />
+          </div>
+
+          {/* Theo dõi chi tiết theo (11 chiều) */}
+          <div style={{ border: "1px solid var(--tk-border)", borderRadius: 9, padding: "10px 12px" }}>
+            <div style={{ fontSize: "11.5px", fontWeight: 700, marginBottom: 8 }}>Theo dõi chi tiết theo</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 12px" }}>
+              {TRACK_FLAGS.map((fl) => (
+                <Controller key={fl.key} control={control} name={fl.key} render={({ field }) => (
+                  <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: "pointer", fontSize: "12px", color: "var(--tk-text)" }}>
+                    <input type="checkbox" checked={!!field.value} onChange={(e) => field.onChange(e.target.checked)} style={{ width: 14, height: 14, accentColor: "var(--tk-primary)" }} />
+                    {fl.label}
+                  </label>
+                )} />
+              ))}
+            </div>
+          </div>
+
+          {/* Tên tài khoản theo ngôn ngữ */}
+          <div style={{ border: "1px solid var(--tk-border)", borderRadius: 9, padding: "10px 12px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+              <div style={{ fontSize: "11.5px", fontWeight: 700 }}>Tên tài khoản theo ngôn ngữ</div>
+              <button type="button" onClick={() => toast.info("Tự động dịch chưa hỗ trợ — vui lòng nhập tay.")} style={{ height: 24, padding: "0 9px", border: "1px solid var(--tk-border)", borderRadius: 6, background: "var(--tk-surface)", color: "var(--tk-primary)", fontSize: "11px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Dịch từ tên Tiếng Việt</button>
+            </div>
+            <div style={{ display: "grid", gap: 8 }}>
+              <div><label style={lb}>Tên tiếng Anh</label><input {...register("english_name")} style={fi} /></div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div><label style={lb}>Tên tiếng Trung</label><input {...register("chinese_name")} style={fi} /></div>
+                <div><label style={lb}>Tên tiếng Hàn</label><input {...register("korean_name")} style={fi} /></div>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Footer */}
@@ -257,9 +356,14 @@ export function AccountFormDialog({
           <SheetClose asChild>
             <button type="button" style={{ height: 34, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer", fontFamily: "inherit" }}>Hủy</button>
           </SheetClose>
-          <button type="submit" disabled={submitting} style={{ height: 34, padding: "0 20px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", opacity: submitting ? 0.6 : 1, fontFamily: "inherit" }}>
+          <button type="submit" disabled={submitting} style={{ height: 34, padding: "0 20px", border: mode === "create" && !lockIsGroup ? "1px solid var(--tk-primary)" : "none", borderRadius: 7, background: mode === "create" && !lockIsGroup ? "var(--tk-surface)" : "var(--tk-primary)", color: mode === "create" && !lockIsGroup ? "var(--tk-primary)" : "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", opacity: submitting ? 0.6 : 1, fontFamily: "inherit" }}>
             {submitting ? "Đang lưu…" : "Cất"}
           </button>
+          {mode === "create" && !lockIsGroup && (
+            <button type="button" disabled={submitting} onClick={handleSubmit((v) => onSubmit(v, true))} style={{ height: 34, padding: "0 18px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", opacity: submitting ? 0.6 : 1, fontFamily: "inherit" }}>
+              Cất và Thêm
+            </button>
+          )}
         </div>
       </form>
     </SheetContent>

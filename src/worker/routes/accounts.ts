@@ -29,6 +29,13 @@ type AccountRow = {
   is_group: number;
   currency: string;
   status: string;
+  // Khối 3 (0025): chi tiết TK 1:1 MISA — đều nullable.
+  description: string | null; english_name: string | null; chinese_name: string | null; korean_name: string | null;
+  nature: string | null; is_foreign_currency: number | null;
+  track_party: number | null; track_cost_center: number | null; track_sales_order: number | null;
+  track_purchase_contract: number | null; track_dept: number | null; track_cashflow: number | null;
+  track_bank_account: number | null; track_project: number | null; track_sales_contract: number | null;
+  track_expense_item: number | null; track_stat_code: number | null;
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
@@ -36,8 +43,32 @@ type AccountRow = {
 
 type AccountNode = AccountRow & { children: AccountNode[] };
 
+// Cột chi tiết (0025) — dùng chung SELECT + INSERT + UPDATE.
+const ACCOUNT_EXTRA = [
+  "description", "english_name", "chinese_name", "korean_name", "nature", "is_foreign_currency",
+  "track_party", "track_cost_center", "track_sales_order", "track_purchase_contract", "track_dept",
+  "track_cashflow", "track_bank_account", "track_project", "track_sales_contract", "track_expense_item", "track_stat_code",
+] as const;
+
 const SELECT_COLS =
-  "id, company_id, account_code, account_number, account_name, account_type, root_type, parent_account_id, is_group, currency, status, deleted_at, created_at, updated_at";
+  "id, company_id, account_code, account_number, account_name, account_type, root_type, parent_account_id, is_group, currency, status, " +
+  ACCOUNT_EXTRA.join(", ") +
+  ", deleted_at, created_at, updated_at";
+
+// Fragment zod dùng chung create + update (đều optional/nullable).
+const flag = () => z.coerce.number().int().min(0).max(1).nullable().optional();
+const accountExtraShape = {
+  description: z.string().trim().max(500).nullable().optional(),
+  english_name: z.string().trim().max(255).nullable().optional(),
+  chinese_name: z.string().trim().max(255).nullable().optional(),
+  korean_name: z.string().trim().max(255).nullable().optional(),
+  nature: z.enum(["debit", "credit", "dual"]).nullable().optional(),
+  is_foreign_currency: flag(),
+  track_party: flag(), track_cost_center: flag(), track_sales_order: flag(),
+  track_purchase_contract: flag(), track_dept: flag(), track_cashflow: flag(),
+  track_bank_account: flag(), track_project: flag(), track_sales_contract: flag(),
+  track_expense_item: flag(), track_stat_code: flag(),
+};
 
 function ipOf(c: { req: { header: (k: string) => string | undefined } }): string | null {
   return c.req.header("cf-connecting-ip") ?? null;
@@ -177,6 +208,7 @@ const createSchema = z.object({
   is_group: z.boolean().optional(),
   currency: z.string().trim().min(1).max(8).optional(),
   status: z.enum(["active", "inactive"]).optional(),
+  ...accountExtraShape,
 });
 
 accountRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
@@ -197,12 +229,14 @@ accountRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
 
   const id = genId("acc");
   const now = nowIso();
+  const bodyRec = body as Record<string, unknown>;
+  const extraVals = ACCOUNT_EXTRA.map((k) => bodyRec[k] ?? null);
   await run(
     db,
     `INSERT INTO accounts
        (id, company_id, account_code, account_number, account_name, account_type, root_type,
-        parent_account_id, is_group, currency, status, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        parent_account_id, is_group, currency, status, ${ACCOUNT_EXTRA.join(", ")}, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,${ACCOUNT_EXTRA.map(() => "?").join(",")},?,?)`,
     id,
     companyId,
     body.account_code,
@@ -214,6 +248,7 @@ accountRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
     body.is_group ? 1 : 0,
     body.currency ?? "VND",
     body.status ?? "active",
+    ...extraVals,
     now,
     now,
   );
@@ -246,6 +281,7 @@ const updateSchema = z
     is_group: z.boolean().optional(),
     currency: z.string().trim().min(1).max(8).optional(),
     status: z.enum(["active", "inactive"]).optional(),
+    ...accountExtraShape,
   })
   .refine((v) => Object.keys(v).length > 0, { message: "Không có trường nào để cập nhật." });
 
@@ -320,6 +356,10 @@ accountRoutes.put("/:id", requirePermission(RESOURCE, "update"), async (c) => {
   if (body.status !== undefined) {
     sets.push("status = ?");
     params.push(body.status);
+  }
+  const bodyRec = body as Record<string, unknown>;
+  for (const k of ACCOUNT_EXTRA) {
+    if (bodyRec[k] !== undefined) { sets.push(`${k} = ?`); params.push(bodyRec[k]); }
   }
 
   if (sets.length === 0) return ok(c, { item: before });

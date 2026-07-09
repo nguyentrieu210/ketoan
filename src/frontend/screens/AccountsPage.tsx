@@ -27,10 +27,14 @@ type AccountNode = {
   is_group: number;
   currency: string;
   status: string;
+  nature?: string | null;
+  english_name?: string | null;
+  description?: string | null;
   has_gl?: number;
   children?: AccountNode[];
 };
 type AccountsResponse = { items: AccountNode[]; tree?: AccountNode[] };
+const natureLabel = (v?: string | null): string => (v === "debit" ? "Dư Nợ" : v === "credit" ? "Dư Có" : v === "dual" ? "Lưỡng tính" : "—");
 
 const ROOT_TYPES = [
   { value: "Asset", label: "Tài sản" },
@@ -81,6 +85,13 @@ export default function AccountsPage() {
     return count(tree);
   }, [tree]);
 
+  const allGroupIds = useMemo(() => {
+    const ids: string[] = [];
+    const walk = (nodes: AccountNode[]) => nodes.forEach((n) => { if (n.children?.length) { ids.push(n.id); walk(n.children); } });
+    walk(tree); return ids;
+  }, [tree]);
+  const allExpanded = collapsed.size === 0;
+
   function toggle(id: string) {
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -88,6 +99,7 @@ export default function AccountsPage() {
       return next;
     });
   }
+  function toggleAll() { setCollapsed(allExpanded ? new Set(allGroupIds) : new Set()); }
   function clearFilters() { setRootType(ALL); setIsGroup(ALL); setQ(""); }
 
   const th: CSSProperties = { position: "sticky", top: 0, background: "var(--tk-surface2)", padding: "7px 12px", borderBottom: "1px solid var(--tk-border)", textAlign: "left", fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap", zIndex: 1 };
@@ -132,6 +144,7 @@ export default function AccountsPage() {
           </select>
           {filtersActive && <button onClick={clearFilters} style={{ height: 32, padding: "0 11px", border: "none", borderRadius: 7, background: "transparent", color: "var(--tk-muted)", fontSize: "12.5px", cursor: "pointer", fontFamily: "inherit" }}>Xóa lọc</button>}
           <div style={{ flex: 1 }} />
+          {allGroupIds.length > 0 && <button onClick={toggleAll} style={{ height: 32, padding: "0 11px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", fontSize: "12.5px", cursor: "pointer", fontFamily: "inherit" }}>{allExpanded ? "Thu gọn tất cả" : "Mở rộng tất cả"}</button>}
           <button onClick={() => void query.refetch()} title="Tải lại" style={{ display: "grid", placeItems: "center", width: 32, height: 32, border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", cursor: "pointer" }}>
             <svg viewBox="0 0 20 20" width={15} height={15} className={query.isFetching ? "animate-spin" : undefined} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d="M15.5 6.5A6 6 0 106.5 15M15.5 3v3.5H12" /></svg>
           </button>
@@ -146,22 +159,24 @@ export default function AccountsPage() {
                 <th style={th}>Số hiệu</th>
                 <th style={th}>Tên tài khoản</th>
                 <th style={th}>Loại</th>
-                <th style={{ ...th, width: 110 }}>Cấp</th>
+                <th style={{ ...th, width: 96 }}>Tính chất</th>
+                <th style={th}>Tên tiếng Anh</th>
+                <th style={{ ...th, width: 100 }}>Cấp</th>
                 <th style={{ ...th, width: 130 }}>Trạng thái</th>
                 <th style={{ ...th, width: 56 }} />
               </tr></thead>
               <tbody>
                 {state === "loading" && Array.from({ length: 6 }).map((_, i) => (
-                  <tr key={i}><td colSpan={7} style={{ padding: "11px 12px", borderBottom: "1px solid var(--tk-border)" }}><div className="tk-skel" style={{ height: 12, borderRadius: 4 }} /></td></tr>
+                  <tr key={i}><td colSpan={9} style={{ padding: "11px 12px", borderBottom: "1px solid var(--tk-border)" }}><div className="tk-skel" style={{ height: 12, borderRadius: 4 }} /></td></tr>
                 ))}
                 {state === "error" && (
-                  <tr><td colSpan={7} style={{ padding: 40, textAlign: "center" }}>
+                  <tr><td colSpan={9} style={{ padding: 40, textAlign: "center" }}>
                     <div style={{ fontSize: 13, fontWeight: 600, color: "var(--tk-danger)" }}>Không tải được hệ thống tài khoản</div>
                     <button onClick={() => void query.refetch()} style={{ marginTop: 12, height: 30, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Thử lại</button>
                   </td></tr>
                 )}
                 {state === "empty" && (
-                  <tr><td colSpan={7} style={{ padding: 44, textAlign: "center" }}>
+                  <tr><td colSpan={9} style={{ padding: 44, textAlign: "center" }}>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>{filtersActive ? "Không tìm thấy tài khoản" : "Chưa có tài khoản"}</div>
                     <div style={{ fontSize: "11.5px", color: "var(--tk-faint)", marginTop: 4 }}>{filtersActive ? "Thử đổi hoặc xóa bộ lọc." : "Seed COA theo Thông tư 99, hoặc thêm tài khoản đầu tiên."}</div>
                     {!filtersActive && (
@@ -190,6 +205,8 @@ export default function AccountsPage() {
                       </td>
                       <td style={{ ...td, fontWeight: 500 }}>{node.account_name}</td>
                       <td style={{ ...td, color: "var(--tk-muted)" }}>{accountTypeLabel(node.account_type, node.root_type)}</td>
+                      <td style={{ ...td, color: "var(--tk-muted)" }}>{natureLabel(node.nature)}</td>
+                      <td style={{ ...td, color: "var(--tk-faint)", maxWidth: 200, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{node.english_name || "—"}</td>
                       <td style={{ ...td, color: "var(--tk-muted)" }}>{node.is_group ? "Tổng hợp" : "Chi tiết"}</td>
                       <td style={td}>
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 21, padding: "0 9px", borderRadius: 99, background: active ? "var(--tk-success-soft)" : "var(--tk-gray-soft)", color: active ? "var(--tk-success)" : "var(--tk-muted)", fontSize: 11, fontWeight: 600 }}>
