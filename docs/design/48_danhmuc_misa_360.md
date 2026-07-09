@@ -337,6 +337,13 @@ Có / Lưỡng tính / **Không có số dư**) · Diễn giải · ☐ **Có h�
 | Tiện ích: Gộp KH / Cập nhật mã KH | ✓ | ✗ | công cụ merge + bulk recode | ⚠ Gộp đụng tham chiếu GL/HĐ → review |
 | Tiện ích: đồng bộ/chuẩn hóa AMIS, AI địa chỉ | ✓ | ✗ | [phase sau] (ngoài hệ sinh thái) | – |
 
+> **✅ DOC 48 CORE ĐÃ XONG 2026-07-09:** §4/§6/§7 Khách hàng/NCC (v0.29.0, mig 0027) ·
+> §4D VTHH ĐVT nhân/chia + 5 trường mở rộng item (v0.30.0, mig 0028) · §4C.1 Cấu hình
+> định khoản default_accounts + transfer_rules, engine kết chuyển đọc config fallback
+> hardcode (v0.31.0, mig 0029). **Còn lại đều [phase sau]:** dataset địa giới VN, import
+> Excel, tra cứu MST/CCCD, biểu thuế TTĐB/tài nguyên, seed TT200 206 TK, §3c Chuyển TK
+> hạch toán (⚠ đụng GL). Chi tiết §6/§7 bên dưới.
+>
 > **✅ TRẠNG THÁI 2026-07-09 (v0.29.0, migration 0027):** ĐÃ TRIỂN KHAI phần lõi §6/§7
 > — ADD COLUMN parties (budget_unit_code, legal_rep, parent_party_id, contact_title/email/phone,
 > note, ext_label/value_1..5) + bảng con `party_shipping_addresses`; TK ngân hàng lưới DÙNG LẠI
