@@ -22,7 +22,11 @@ export const itemGroupRoutes = createLookupRoutes({ table: "item_groups", idPref
 export const warehouseRoutes = createLookupRoutes({
   table: "warehouses",
   idPrefix: "whs",
-  extra: [{ key: "address", create: z.string().trim().max(500).nullable().optional() }, parentField],
+  extra: [
+    { key: "address", create: z.string().trim().max(500).nullable().optional() },
+    { key: "gl_account_id", create: z.string().nullable().optional() }, // TK kho ngầm định 15x (FK accounts)
+    parentField,
+  ],
 });
 
 export const costCenterRoutes = createLookupRoutes({

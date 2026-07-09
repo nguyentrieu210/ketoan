@@ -23,8 +23,16 @@ export const ItemGroupsPage = () => (
 export const WarehousesPage = () => (
   <SimpleLookupPage
     title="Kho" crumb="Kho" apiPath="/warehouses" queryKey="warehouses"
-    fields={[parentField, { key: "address", label: "Địa chỉ", kind: "text" }]}
-    emptyHint="Danh mục kho — hiện Kho vẫn hạch toán chung 1 kho (MVP), gắn kho cụ thể sẽ bổ sung sau."
+    fields={[
+      parentField,
+      { key: "gl_account_id", label: "Tài khoản kho", kind: "link", link: {
+        api: "/accounts", params: { q: "15", limit: 500 },
+        optionLabel: (o) => `${o.account_number ?? ""} - ${o.account_name ?? ""}`,
+        filter: (o) => Number(o.is_group) === 0 && !o.deleted_at && String(o.account_number ?? "").startsWith("15"),
+      } },
+      { key: "address", label: "Địa chỉ", kind: "text" },
+    ]}
+    emptyHint="Danh mục kho — gắn Tài khoản kho ngầm định (152/155/156) để lên chứng từ nhập/xuất."
   />
 );
 

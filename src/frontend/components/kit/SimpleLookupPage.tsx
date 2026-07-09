@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
@@ -15,13 +15,24 @@ import { Sheet, SheetContent, SheetTitle, SheetDescription } from "@/components/
  * ========================================================================== */
 
 export type LookupFieldOption = { value: string; label: string };
+// FK động: nạp option từ 1 API khác (vd Tài khoản kho → /accounts). Khác "select" (tĩnh).
+export type LookupLink = {
+  api: string;
+  params?: Record<string, string | number>;
+  valueKey?: string; // khóa dùng làm value option (mặc định "id")
+  optionLabel: (o: Record<string, unknown>) => string;
+  filter?: (o: Record<string, unknown>) => boolean;
+};
 export type LookupField =
   | { key: string; label: string; kind: "text"; required?: boolean; placeholder?: string }
   | { key: string; label: string; kind: "number"; required?: boolean; suffix?: string }
   | { key: string; label: string; kind: "date"; required?: boolean }
   | { key: string; label: string; kind: "select"; required?: boolean; options: LookupFieldOption[] }
   | { key: string; label: string; kind: "checkbox"; required?: boolean }
-  | { key: string; label: string; kind: "parent"; required?: boolean }; // self-ref cây phân cấp (chọn cha)
+  | { key: string; label: string; kind: "parent"; required?: boolean } // self-ref cây phân cấp (chọn cha)
+  | { key: string; label: string; kind: "link"; required?: boolean; link: LookupLink }; // FK động sang API khác
+
+type LinkOption = { id: string; label: string };
 
 export type SimpleLookupPageProps = {
   title: string;
@@ -82,12 +93,30 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
   const items = query.data?.items ?? [];
   const byId = new Map(items.map((r) => [r.id, r])); // resolve parent_id → tên (cây phân cấp)
 
+  // Field kind "link" — nạp option FK động từ API khác (mỗi field 1 query độc lập).
+  const linkFields = fields.filter((f): f is Extract<LookupField, { kind: "link" }> => f.kind === "link");
+  const linkQueries = useQueries({
+    queries: linkFields.map((f) => ({
+      queryKey: ["lookup-link", f.link.api, JSON.stringify(f.link.params ?? {}), currentId],
+      enabled: !!currentId && canView,
+      queryFn: () => api.get<{ items: Record<string, unknown>[] }>(f.link.api, { limit: 500, ...(f.link.params ?? {}) }),
+    })),
+  });
+  const linkOptions: Record<string, LinkOption[]> = {};
+  const linkMaps: Record<string, Map<string, string>> = {};
+  linkFields.forEach((f, i) => {
+    const raw = (linkQueries[i].data?.items ?? []).filter(f.link.filter ?? (() => true));
+    const opts = raw.map((o) => ({ id: String(o[f.link.valueKey ?? "id"]), label: f.link.optionLabel(o) }));
+    linkOptions[f.key] = opts;
+    linkMaps[f.key] = new Map(opts.map((o) => [o.id, o.label]));
+  });
+
   // Xuất Excel (CSV UTF-8 BOM để Excel đọc tiếng Việt) — client-side, không cần backend.
   function exportCsv() {
     const cols: Array<{ h: string; get: (r: Row) => string }> = [
       { h: codeLabel, get: (r) => r.code },
       { h: "Tên", get: (r) => r.name },
-      ...visibleFields.map((f) => ({ h: f.label, get: (r: Row) => formatFieldValue(f, r[f.key], byId) })),
+      ...visibleFields.map((f) => ({ h: f.label, get: (r: Row) => formatFieldValue(f, r[f.key], byId, linkMaps) })),
       { h: "Trạng thái", get: (r) => (r.status === "active" ? "Đang dùng" : "Ngừng dùng") },
       { h: "Ghi chú", get: (r) => r.note ?? "" },
     ];
@@ -216,7 +245,7 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
                           <td style={{ ...td, color: "var(--tk-faint)", fontVariantNumeric: "tabular-nums" }}>{i + 1}</td>
                           <td style={{ ...td, fontWeight: 600, color: "var(--tk-primary)", fontVariantNumeric: "tabular-nums", fontSize: "12.5px" }}>{r.code}</td>
                           <td style={{ ...td, fontWeight: 500 }}>{r.name}</td>
-                          {visibleFields.map((f) => <td key={f.key} style={{ ...td, color: "var(--tk-muted)" }}>{formatFieldValue(f, r[f.key], byId)}</td>)}
+                          {visibleFields.map((f) => <td key={f.key} style={{ ...td, color: "var(--tk-muted)" }}>{formatFieldValue(f, r[f.key], byId, linkMaps)}</td>)}
                           <td style={td}>
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 21, padding: "0 9px", borderRadius: 99, background: active ? "var(--tk-success-soft)" : "var(--tk-gray-soft)", color: active ? "var(--tk-success)" : "var(--tk-muted)", fontSize: 11, fontWeight: 600 }}>
                               <span style={{ width: 6, height: 6, borderRadius: 99, background: "currentColor" }} />{active ? "Đang dùng" : "Ngừng dùng"}
@@ -266,6 +295,7 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
             mode={form.mode}
             row={form.row}
             parentOptions={items}
+            linkOptions={linkOptions}
             onSaved={() => { setForm(null); void qc.invalidateQueries({ queryKey: [queryKey] }); }}
           />
         )}
@@ -287,18 +317,19 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
   );
 }
 
-function formatFieldValue(f: LookupField, v: unknown, byId?: Map<string, Row>): string {
+function formatFieldValue(f: LookupField, v: unknown, byId?: Map<string, Row>, linkMaps?: Record<string, Map<string, string>>): string {
   if (f.kind === "checkbox") return Number(v) === 1 ? "✓" : "—";
   if (v === null || v === undefined || v === "") return "—";
   if (f.kind === "parent") return byId?.get(String(v))?.name ?? "—";
+  if (f.kind === "link") return linkMaps?.[f.key]?.get(String(v)) ?? "—";
   if (f.kind === "select") return f.options.find((o) => o.value === v)?.label ?? String(v);
   if (f.kind === "number") return `${Number(v).toLocaleString("vi-VN")}${f.suffix ? " " + f.suffix : ""}`;
   return String(v);
 }
 
-function LookupForm({ title, codeLabel, apiPath, fields, fixedValues, mode, row, parentOptions, onSaved }: {
+function LookupForm({ title, codeLabel, apiPath, fields, fixedValues, mode, row, parentOptions, linkOptions, onSaved }: {
   title: string; codeLabel: string; apiPath: string; fields: LookupField[]; fixedValues: Record<string, string>;
-  mode: "create" | "edit"; row: Row | null; parentOptions: Row[]; onSaved: () => void;
+  mode: "create" | "edit"; row: Row | null; parentOptions: Row[]; linkOptions: Record<string, LinkOption[]>; onSaved: () => void;
 }) {
   const [code, setCode] = useState(row?.code ?? "");
   const [name, setName] = useState(row?.name ?? "");
@@ -366,6 +397,12 @@ function LookupForm({ title, codeLabel, apiPath, fields, fixedValues, mode, row,
                 <select value={values[f.key]} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} style={input}>
                   <option value="">— Chọn —</option>
                   {f.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              )}
+              {f.kind === "link" && (
+                <select value={values[f.key]} onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))} style={input}>
+                  <option value="">— Không gắn —</option>
+                  {(linkOptions[f.key] ?? []).map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
                 </select>
               )}
               {(f.kind === "text" || f.kind === "number" || f.kind === "date") && (
