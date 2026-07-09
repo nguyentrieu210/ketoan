@@ -27,9 +27,7 @@ const HUB_GROUPS: Array<{ name: string; items: string[] }> = [
   { name: "Khác", items: ["Điều khoản thanh toán", "Loại tiền", "Mã thống kê", "Mục thu / chi", "Hợp đồng"] },
 ];
 
-// Danh mục có màn hình thật trong KeToan (điều hướng + đếm thật).
-// Đợt 2 (Đơn vị tính, Khoản mục chi phí, Tài khoản ngân hàng, Loại tiền) cần sửa schema
-// module cũ (Kho/Giá thành/Ngân hàng/Công ty) — chưa làm, vẫn "đang xây".
+// Danh mục có màn hình thật trong KeToan (điều hướng + đếm thật). Đủ 24/24.
 const ROUTED: Record<string, string> = {
   "Hệ thống tài khoản": "/danh-muc/tai-khoan",
   "Khách hàng": "/danh-muc/doi-tuong?type=customer",
@@ -51,6 +49,10 @@ const ROUTED: Record<string, string> = {
   "Mã thống kê": "/danh-muc/ma-thong-ke",
   "Mục thu / chi": "/danh-muc/muc-thu-chi",
   "Hợp đồng": "/danh-muc/hop-dong",
+  "Đơn vị tính": "/danh-muc/don-vi-tinh",
+  "Khoản mục chi phí": "/danh-muc/khoan-muc-chi-phi",
+  "Tài khoản ngân hàng": "/danh-muc/tai-khoan-ngan-hang",
+  "Loại tiền": "/danh-muc/loai-tien",
 };
 
 const TOTAL_ITEMS = HUB_GROUPS.reduce((a, g) => a + g.items.length, 0);
@@ -188,7 +190,7 @@ export default function DanhMucHubPage() {
         </div>
 
         <p style={{ fontSize: "11.5px", color: "var(--tk-faint)", marginTop: 12 }}>
-          Còn 4 danh mục cần sửa schema module cũ (Đơn vị tính, Khoản mục chi phí, Tài khoản ngân hàng, Loại tiền) — làm ở đợt sau.
+          Đủ 24 danh mục — mỗi danh mục là danh sách + form thêm/sửa. Số lượng chỉ hiển thị cho các danh mục đã tích hợp đếm thật.
         </p>
       </div>
     </div>

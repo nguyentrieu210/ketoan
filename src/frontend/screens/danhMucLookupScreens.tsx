@@ -69,3 +69,30 @@ export const CashflowCategoriesPage = () => (
     fields={[{ key: "direction", label: "Chiều", kind: "select", required: true, options: [{ value: "in", label: "Thu" }, { value: "out", label: "Chi" }] }]}
   />
 );
+
+/* ---- Đợt 2 ---- */
+
+export const UnitsPage = () => (
+  <SimpleLookupPage
+    title="Đơn vị tính" crumb="Đơn vị tính" apiPath="/units" queryKey="units" codeLabel="Mã ĐVT"
+    emptyHint="Danh sách đơn vị tính (cái, kg, hộp, m2…). Hệ số quy đổi khai trên từng hàng hóa, không ở đây."
+  />
+);
+
+export const ExpenseItemsPage = () => (
+  <SimpleLookupPage
+    title="Khoản mục chi phí" crumb="Khoản mục chi phí" apiPath="/expense-items" queryKey="expense-items" codeLabel="Mã khoản mục"
+    emptyHint="Phân loại chi phí phục vụ báo cáo quản trị (văn phòng phẩm, tiếp khách, xăng xe…) — khác tài khoản kế toán."
+  />
+);
+
+export const CurrenciesPage = () => (
+  <SimpleLookupPage
+    title="Loại tiền" crumb="Loại tiền" apiPath="/currencies" queryKey="currencies" codeLabel="Mã tiền tệ"
+    fields={[
+      { key: "symbol", label: "Ký hiệu", kind: "text" },
+      { key: "exchange_rate", label: "Tỷ giá (VND / 1 đơn vị)", kind: "number" },
+    ]}
+    emptyHint="Khai báo đơn vị tiền tệ và tỷ giá quy đổi về VND. VND để tỷ giá = 1."
+  />
+);

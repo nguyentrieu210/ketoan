@@ -33,6 +33,7 @@ import {
   partyGroupRoutes, itemGroupRoutes, warehouseRoutes, costCenterRoutes, projectTypeRoutes, projectRoutes,
   bankRoutes, departmentRoutes, assetCategoryRoutes, paymentTermRoutes, statisticsCodeRoutes,
   cashflowCategoryRoutes, contractRoutes,
+  unitRoutes, expenseItemRoutes, currencyRoutes, bankAccountRoutes,
 } from "./routes/lookups";
 
 const app = new Hono<AppEnv>();
@@ -94,6 +95,10 @@ app.route("/api/payment-terms", paymentTermRoutes);
 app.route("/api/statistics-codes", statisticsCodeRoutes);
 app.route("/api/cashflow-categories", cashflowCategoryRoutes);
 app.route("/api/contracts", contractRoutes);
+app.route("/api/units", unitRoutes);
+app.route("/api/expense-items", expenseItemRoutes);
+app.route("/api/currencies", currencyRoutes);
+app.route("/api/bank-accounts", bankAccountRoutes);
 app.route("/api/reports", reportRoutes);
 app.route("/api/financial-statements", financialStatementsRoutes);
 app.route("/api/dashboard", dashboardRoutes);

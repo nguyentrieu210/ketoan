@@ -72,3 +72,31 @@ export const contractRoutes = createLookupRoutes({
     { key: "end_date", create: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional() },
   ],
 });
+
+/* ---- Đợt 2: danh mục đụng module cũ nhưng làm non-destructive (migration 0014) ---- */
+
+export const unitRoutes = createLookupRoutes({ table: "units", idPrefix: "uom" });
+
+export const expenseItemRoutes = createLookupRoutes({ table: "expense_items", idPrefix: "exp" });
+
+export const currencyRoutes = createLookupRoutes({
+  table: "currencies",
+  idPrefix: "cur",
+  extra: [
+    { key: "symbol", create: z.string().trim().max(8).nullable().optional() },
+    { key: "exchange_rate", create: z.coerce.number().int().min(0).max(1_000_000_000).optional().default(1) },
+  ],
+});
+
+export const bankAccountRoutes = createLookupRoutes({
+  table: "bank_accounts",
+  idPrefix: "bacc",
+  extra: [
+    { key: "bank_id", create: z.string().nullable().optional() },
+    { key: "branch", create: z.string().trim().max(255).nullable().optional() },
+    { key: "account_holder", create: z.string().trim().max(255).nullable().optional() },
+    { key: "currency", create: z.string().trim().max(8).optional().default("VND") },
+    { key: "gl_account_id", create: z.string().nullable().optional() },
+  ],
+  extraFilters: [{ key: "bank_id", zod: z.string() }],
+});

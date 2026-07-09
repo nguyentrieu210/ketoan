@@ -35,10 +35,12 @@ import NganSachPage from "@/screens/NganSachPage";
 import PhanTichPage from "@/screens/PhanTichPage";
 import ProjectsPage from "@/screens/ProjectsPage";
 import ContractsPage from "@/screens/ContractsPage";
+import BankAccountsPage from "@/screens/BankAccountsPage";
 import {
   CustomerGroupsPage, SupplierGroupsPage, ItemGroupsPage, WarehousesPage, CostCentersPage,
   ProjectTypesPage, BanksPage, DepartmentsPage, FixedAssetCategoriesPage, ToolCategoriesPage,
   PaymentTermsPage, StatisticsCodesPage, CashflowCategoriesPage,
+  UnitsPage, ExpenseItemsPage, CurrenciesPage,
 } from "@/screens/danhMucLookupScreens";
 
 export default function App() {
@@ -76,6 +78,10 @@ export default function App() {
         <Route path="/danh-muc/ma-thong-ke" element={<StatisticsCodesPage />} />
         <Route path="/danh-muc/muc-thu-chi" element={<CashflowCategoriesPage />} />
         <Route path="/danh-muc/hop-dong" element={<ContractsPage />} />
+        <Route path="/danh-muc/don-vi-tinh" element={<UnitsPage />} />
+        <Route path="/danh-muc/khoan-muc-chi-phi" element={<ExpenseItemsPage />} />
+        <Route path="/danh-muc/loai-tien" element={<CurrenciesPage />} />
+        <Route path="/danh-muc/tai-khoan-ngan-hang" element={<BankAccountsPage />} />
         <Route path="/chung-tu" element={<VouchersPage />} />
         <Route path="/chung-tu/moi" element={<VoucherFormPage />} />
         <Route path="/chung-tu/:id" element={<VoucherFormPage />} />

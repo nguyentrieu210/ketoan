@@ -125,7 +125,14 @@ const toInt = (s: string) => Math.round(Number(String(s).replace(/[^\d]/g, "")) 
 const toNum = (s: string) => Number(String(s).replace(/[^\d.]/g, "")) || 0;
 
 function ItemForm({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const currentId = useCompanyStore((s) => s.currentId);
   const [code, setCode] = useState(""); const [name, setName] = useState(""); const [unit, setUnit] = useState(""); const [busy, setBusy] = useState(false);
+  // Gợi ý ĐVT từ danh mục /units (đợt Danh mục 2) — datalist: vẫn cho gõ tự do, lưu text như cũ (non-destructive).
+  const unitsQuery = useQuery({
+    queryKey: ["units", currentId], enabled: !!currentId,
+    queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/units", { status: "active", limit: 500 }),
+  });
+  const units = unitsQuery.data?.items ?? [];
   async function submit() {
     if (!name.trim()) return toast.error("Chưa nhập tên hàng.");
     setBusy(true);
@@ -137,10 +144,14 @@ function ItemForm({ onClose, onDone }: { onClose: () => void; onDone: () => void
       <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 14 }}>Tạo hàng hóa / vật tư</div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
         <div><label style={labelS}>Mã hàng</label><input value={code} onChange={(e) => setCode(e.target.value)} placeholder="VD: HH001" style={inputS} /></div>
-        <div><label style={labelS}>Đơn vị tính</label><input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="cái, kg, m…" style={inputS} /></div>
+        <div>
+          <label style={labelS}>Đơn vị tính</label>
+          <input list="kho-units" value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="cái, kg, m…" style={inputS} />
+          <datalist id="kho-units">{units.map((u) => <option key={u.id} value={u.code}>{u.name}</option>)}</datalist>
+        </div>
         <div style={{ gridColumn: "span 2" }}><label style={labelS}>Tên hàng hóa *</label><input value={name} onChange={(e) => setName(e.target.value)} style={inputS} /></div>
       </div>
-      <div style={{ marginTop: 8, fontSize: "11px", color: "var(--tk-faint)" }}>Mặc định TK kho 156, giá vốn 632.</div>
+      <div style={{ marginTop: 8, fontSize: "11px", color: "var(--tk-faint)" }}>Mặc định TK kho 156, giá vốn 632. Đơn vị tính gợi ý từ Danh mục › Đơn vị tính.</div>
       <Footer onClose={onClose} onSubmit={submit} busy={busy} label="Tạo" />
     </Overlay>
   );
