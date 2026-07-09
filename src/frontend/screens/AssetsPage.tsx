@@ -13,13 +13,16 @@ import { formatDateVN, todayIso, voucherErrorMessage } from "@/shared/format";
 type AssetRow = {
   id: string; code: string | null; name: string; cost: number; useful_life_months: number; start_date: string;
   depreciated_amount: number; depreciated_periods: number; status: string;
+  department_id?: string | null; revalued_amount?: number | null;
 };
 type Account = { id: string; account_number: string | null; account_name: string; is_group: number; status: string; deleted_at: string | null };
+type AssetEvent = { id: string; event_type: string; event_date: string | null; amount: number | null; from_ref: string | null; to_ref: string | null; note: string | null; created_at: string };
 type DetailResp = {
   item: AssetRow;
   entries: Array<{ id: string; period_no: number; posting_date: string; amount: number }>;
   residual: number;
   next: { period_no: number; posting_date: string; amount: number } | null;
+  events?: AssetEvent[];
 };
 
 const fmt = (n: number): string => Math.round(Number(n) || 0).toLocaleString("vi-VN");
@@ -142,6 +145,14 @@ export default function AssetsPage() {
               <button onClick={() => setDetailId(null)} style={{ width: 30, height: 30, border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", cursor: "pointer", fontSize: 16 }}>×</button>
             </div>
             <div style={{ overflow: "auto" }}>
+              {detailQuery.data && (
+                <AssetOpsPanel
+                  asset={detailQuery.data.item}
+                  events={detailQuery.data.events ?? []}
+                  accounts={accountsQuery.data?.items ?? []}
+                  onDone={() => { void qc.invalidateQueries({ queryKey: ["asset-detail", detailId] }); void qc.invalidateQueries({ queryKey: ["assets"] }); }}
+                />
+              )}
               <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0 }}>
                 <thead><tr><th style={th}>Kỳ</th><th style={th}>Ngày ghi sổ</th><th style={{ ...th, textAlign: "right" }}>Mức khấu hao</th></tr></thead>
                 <tbody>
@@ -167,6 +178,80 @@ export default function AssetsPage() {
       )}
     </div>
   );
+}
+
+/** Panel nghiệp vụ TSCĐ mở rộng (doc 49 §7): Điều chuyển · Đánh giá lại · Kiểm kê + lịch sử. */
+const EVENT_LABEL: Record<string, string> = { transfer: "Điều chuyển", revalue: "Đánh giá lại", stocktake: "Kiểm kê", disposal: "Thanh lý" };
+function AssetOpsPanel({ asset, events, accounts, onDone }: { asset: AssetRow; events: AssetEvent[]; accounts: Account[]; onDone: () => void }) {
+  const currentId = useCompanyStore((s) => s.currentId);
+  const [op, setOp] = useState<null | "transfer" | "revalue" | "stocktake">(null);
+  const [busy, setBusy] = useState(false);
+  const [dept, setDept] = useState(asset.department_id ?? "");
+  const [newCost, setNewCost] = useState(String(asset.cost));
+  const [revalAcc, setRevalAcc] = useState("");
+  const [date, setDate] = useState(todayIso());
+  const [note, setNote] = useState("");
+  const deptsQ = useQuery({ queryKey: ["departments", currentId], enabled: !!currentId, retry: false, queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/departments", { status: "active", limit: 500 }) });
+  const depts = deptsQ.data?.items ?? [];
+  const details = accounts.filter((a) => Number(a.is_group) === 0 && !a.deleted_at);
+  const disposed = asset.status === "disposed";
+  const lb: React.CSSProperties = { fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)", display: "block", marginBottom: 3 };
+  const inp: React.CSSProperties = { height: 30, width: "100%", border: "1px solid var(--tk-border)", borderRadius: 6, padding: "0 8px", fontSize: "12.5px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none" };
+  const toI = (s: string) => Math.round(Number(String(s).replace(/[^\d]/g, "")) || 0);
+
+  async function run() {
+    setBusy(true);
+    try {
+      if (op === "transfer") await api.post(`/assets/${asset.id}/transfer`, { department_id: dept || null, event_date: date, note: note || null });
+      else if (op === "revalue") { if (!revalAcc) { setBusy(false); return toast.error("Chọn TK chênh lệch đánh giá lại (412)."); } await api.post(`/assets/${asset.id}/revalue`, { new_cost: toI(newCost), revaluation_account_id: revalAcc, posting_date: date, note: note || null }); }
+      else if (op === "stocktake") await api.post(`/assets/${asset.id}/stocktake`, { event_date: date, found: true, note: note || null });
+      toast.success("Đã ghi nhận nghiệp vụ."); setOp(null); setNote(""); onDone();
+    } catch (e) { toast.error(voucherErrorMessage(e, "Không thực hiện được nghiệp vụ.")); } finally { setBusy(false); }
+  }
+
+  return (
+    <div style={{ padding: "12px 18px", borderBottom: "1px solid var(--tk-border)", background: "var(--tk-surface2)" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button onClick={() => setOp(op === "transfer" ? null : "transfer")} disabled={disposed} style={opBtn(op === "transfer")}>⇄ Điều chuyển</button>
+        <button onClick={() => setOp(op === "revalue" ? null : "revalue")} disabled={disposed} style={opBtn(op === "revalue")}>≈ Đánh giá lại</button>
+        <button onClick={() => setOp(op === "stocktake" ? null : "stocktake")} disabled={disposed} style={opBtn(op === "stocktake")}>☑ Kiểm kê</button>
+        <div style={{ flex: 1 }} />
+        <span style={{ fontSize: "11.5px", color: "var(--tk-faint)", alignSelf: "center" }}>Nguyên giá {fmt(asset.cost)}{asset.revalued_amount ? ` · ĐGL lũy kế ${fmt(asset.revalued_amount)}` : ""}</span>
+      </div>
+
+      {op && (
+        <div style={{ marginTop: 10, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, alignItems: "end" }}>
+          {op === "transfer" && <div><label style={lb}>Bộ phận sử dụng</label><select value={dept} onChange={(e) => setDept(e.target.value)} style={inp}><option value="">— Không —</option>{depts.map((d) => <option key={d.id} value={d.id}>{d.code} - {d.name}</option>)}</select></div>}
+          {op === "revalue" && <>
+            <div><label style={lb}>Nguyên giá mới</label><input value={newCost} onChange={(e) => setNewCost(e.target.value)} style={{ ...inp, textAlign: "right" }} /></div>
+            <div><label style={lb}>TK chênh lệch ĐGL (412)</label><select value={revalAcc} onChange={(e) => setRevalAcc(e.target.value)} style={inp}><option value="">— Chọn —</option>{details.map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
+          </>}
+          <div><label style={lb}>Ngày</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inp} /></div>
+          <div style={{ gridColumn: op === "revalue" ? "span 1" : "span 1" }}><label style={lb}>Ghi chú</label><input value={note} onChange={(e) => setNote(e.target.value)} style={inp} /></div>
+          <div style={{ gridColumn: "span 2", display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button onClick={() => setOp(null)} style={{ height: 30, padding: "0 12px", border: "1px solid var(--tk-border)", borderRadius: 6, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12px", cursor: "pointer" }}>Hủy</button>
+            <button disabled={busy} onClick={() => void run()} style={{ height: 30, padding: "0 16px", border: "none", borderRadius: 6, background: "var(--tk-primary)", color: "#fff", fontSize: "12px", fontWeight: 600, cursor: "pointer", opacity: busy ? 0.6 : 1 }}>Ghi nhận</button>
+          </div>
+        </div>
+      )}
+
+      {events.length > 0 && (
+        <div style={{ marginTop: 10, fontSize: "11.5px" }}>
+          <div style={{ fontWeight: 600, color: "var(--tk-muted)", marginBottom: 4 }}>Lịch sử nghiệp vụ</div>
+          {events.map((ev) => (
+            <div key={ev.id} style={{ display: "flex", gap: 8, padding: "2px 0", color: "var(--tk-muted)" }}>
+              <span style={{ minWidth: 84, fontWeight: 600, color: "var(--tk-text)" }}>{EVENT_LABEL[ev.event_type] ?? ev.event_type}</span>
+              <span style={{ minWidth: 84, fontVariantNumeric: "tabular-nums" }}>{ev.event_date ? formatDateVN(ev.event_date) : "—"}</span>
+              <span>{ev.amount != null ? `${ev.amount > 0 ? "+" : ""}${fmt(ev.amount)} đ` : ""}{ev.note ? ` · ${ev.note}` : ""}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+function opBtn(active: boolean): React.CSSProperties {
+  return { height: 30, padding: "0 12px", border: `1px solid ${active ? "var(--tk-primary)" : "var(--tk-border)"}`, borderRadius: 7, background: active ? "var(--tk-primary-soft)" : "var(--tk-surface)", color: active ? "var(--tk-primary)" : "var(--tk-text)", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" };
 }
 
 /** Form ghi tăng TSCĐ. */

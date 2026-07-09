@@ -44,11 +44,12 @@ type AssetRow = {
   asset_account_id: string; accumulated_account_id: string; expense_account_id: string; source_account_id: string;
   recognition_voucher_id: string | null; depreciated_amount: number; depreciated_periods: number;
   status: string; description: string | null; created_by: string | null; created_at: string; updated_at: string; deleted_at: string | null;
+  department_id: string | null; revalued_amount: number | null;
 };
 const COLS =
   "id, company_id, code, name, cost, useful_life_months, start_date, asset_account_id, accumulated_account_id, " +
   "expense_account_id, source_account_id, recognition_voucher_id, depreciated_amount, depreciated_periods, " +
-  "status, description, created_by, created_at, updated_at, deleted_at";
+  "status, description, created_by, created_at, updated_at, deleted_at, department_id, revalued_amount";
 
 export const assetRoutes = new Hono<AppEnv>();
 assetRoutes.use("*", authMiddleware);
@@ -126,7 +127,10 @@ assetRoutes.get("/:id", requirePermission(RESOURCE, "view"), async (c) => {
     ? { period_no: nextPeriod, posting_date: periodPostingDate(item.start_date, nextPeriod),
         amount: nextPeriod === item.useful_life_months ? residual : Math.round(item.cost / item.useful_life_months) }
     : null;
-  return ok(c, { item, entries, residual, next: nextPlan });
+  const events = await all(
+    db, "SELECT id, event_type, event_date, amount, from_ref, to_ref, note, voucher_id, created_at FROM asset_events WHERE company_id = ? AND asset_id = ? ORDER BY created_at ASC", companyId, item.id,
+  );
+  return ok(c, { item, entries, residual, next: nextPlan, events });
 });
 
 // ---------------------------------------------------------------------------
@@ -142,6 +146,7 @@ const createSchema = z.object({
   accumulated_account_id: z.string().optional(),  // mặc định resolve 214
   expense_account_id: z.string().min(1),
   source_account_id: z.string().min(1),
+  department_id: z.string().trim().max(64).nullable().optional(),
   description: z.string().trim().max(1000).nullable().optional(),
 });
 
@@ -174,11 +179,11 @@ assetRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
   await db.prepare(
     `INSERT INTO fixed_assets
        (id, company_id, code, name, cost, useful_life_months, start_date, asset_account_id, accumulated_account_id,
-        expense_account_id, source_account_id, recognition_voucher_id, status, description, created_by, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'active', ?, ?, ?, ?)`,
+        expense_account_id, source_account_id, recognition_voucher_id, status, department_id, description, created_by, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'active', ?, ?, ?, ?, ?)`,
   ).bind(
     id, companyId, body.code ?? null, body.name, body.cost, body.useful_life_months, body.start_date,
-    assetAccId, accumAccId, body.expense_account_id, body.source_account_id, recognition.id, body.description ?? null, user.id, now, now,
+    assetAccId, accumAccId, body.expense_account_id, body.source_account_id, recognition.id, body.department_id ?? null, body.description ?? null, user.id, now, now,
   ).run();
 
   const created = await one<AssetRow>(db, `SELECT ${COLS} FROM fixed_assets WHERE id = ?`, id);
@@ -229,4 +234,100 @@ assetRoutes.post("/:id/depreciate", requirePermission(RESOURCE, "post"), async (
   const updated = await one<AssetRow>(db, `SELECT ${COLS} FROM fixed_assets WHERE id = ?`, id);
   await writeAudit(c.env.PLATFORM_DB, { action: "asset.depreciate", actor_user_id: user.id, target_type: "FixedAsset", target_id: id, company_id: companyId, after: { period_no: periodNo, amount }, ip: ipOf(c) });
   return ok(c, { item: updated, entry: { period_no: periodNo, posting_date: postingDate, amount }, residual: a.cost - newDepr, voucher });
+});
+
+/** Load TSCĐ chưa xóa (dùng chung 3 nghiệp vụ mở rộng). */
+async function loadAsset(db: D1Database, companyId: string, id: string): Promise<AssetRow> {
+  const a = await one<AssetRow>(db, `SELECT ${COLS} FROM fixed_assets WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, id, companyId);
+  if (!a) throw new ApiError("ASSET_NOT_FOUND", 404);
+  return a;
+}
+async function logAssetEvent(
+  db: D1Database, companyId: string, assetId: string, userId: string,
+  type: string, eventDate: string | null, amount: number | null, fromRef: string | null, toRef: string | null, note: string | null, voucherId: string | null,
+) {
+  await db.prepare(
+    `INSERT INTO asset_events (id, company_id, asset_id, event_type, event_date, amount, from_ref, to_ref, note, voucher_id, created_by, created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).bind(genId("aev"), companyId, assetId, type, eventDate, amount, fromRef, toRef, note, voucherId, userId, nowIso()).run();
+}
+
+// ---------------------------------------------------------------------------
+// POST /:id/transfer — ĐIỀU CHUYỂN bộ phận sử dụng (doc 49 §7). Không hạch toán GL.
+// ---------------------------------------------------------------------------
+const assetTransferSchema = z.object({
+  department_id: z.string().trim().max(64).nullable().optional(),
+  event_date: z.string().regex(DATE_RE).optional(),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+assetRoutes.post("/:id/transfer", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const a = await loadAsset(db, companyId, id);
+  const body = await parseBody(c, assetTransferSchema);
+  const to = body.department_id ?? null;
+  if ((a.department_id ?? null) === to) throw new ApiError("VALIDATION_ERROR", 422, "Bộ phận không thay đổi.");
+  const now = nowIso();
+  await db.prepare("UPDATE fixed_assets SET department_id = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(to, now, id, companyId).run();
+  await logAssetEvent(db, companyId, id, user.id, "transfer", body.event_date ?? null, null, a.department_id ?? null, to, body.note ?? null, null);
+  await writeAudit(c.env.PLATFORM_DB, { action: "asset.transfer", actor_user_id: user.id, target_type: "FixedAsset", target_id: id, company_id: companyId, after: { from: a.department_id, to }, ip: ipOf(c) });
+  const updated = await one<AssetRow>(db, `SELECT ${COLS} FROM fixed_assets WHERE id = ?`, id);
+  return ok(c, { item: updated });
+});
+
+// ---------------------------------------------------------------------------
+// POST /:id/revalue — ĐÁNH GIÁ LẠI nguyên giá (doc 49 §7). Tăng: Nợ 211/Có 412;
+// giảm: Nợ 412/Có 211 = |chênh lệch|. Cập nhật cost → ảnh hưởng khấu hao kỳ sau.
+// ---------------------------------------------------------------------------
+const assetRevalueSchema = z.object({
+  new_cost: money,
+  revaluation_account_id: z.string().min(1),  // 412 (chênh lệch đánh giá lại tài sản)
+  posting_date: z.string().regex(DATE_RE),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+assetRoutes.post("/:id/revalue", requirePermission(RESOURCE, "post"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const a = await loadAsset(db, companyId, id);
+  if (a.status === "disposed") throw new ApiError("ASSET_NOT_ACTIVE", 409, "TSCĐ đã thanh lý.");
+  const body = await parseBody(c, assetRevalueSchema);
+  const delta = body.new_cost - a.cost;
+  if (delta === 0) throw new ApiError("VALIDATION_ERROR", 422, "Nguyên giá mới bằng nguyên giá cũ.");
+  await assertAccountsPostable(db, companyId, [a.asset_account_id, body.revaluation_account_id]);
+
+  const voucher = delta > 0
+    ? await postSimpleJV(db, companyId, user.id, body.posting_date, a.asset_account_id, body.revaluation_account_id, delta, `Đánh giá lại tăng: ${a.name}`)
+    : await postSimpleJV(db, companyId, user.id, body.posting_date, body.revaluation_account_id, a.asset_account_id, -delta, `Đánh giá lại giảm: ${a.name}`);
+
+  const now = nowIso();
+  const newRevalued = (a.revalued_amount ?? 0) + delta;
+  await db.prepare("UPDATE fixed_assets SET cost = ?, revalued_amount = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(body.new_cost, newRevalued, now, id, companyId).run();
+  await logAssetEvent(db, companyId, id, user.id, "revalue", body.posting_date, delta, String(a.cost), String(body.new_cost), body.note ?? null, voucher.id);
+  await writeAudit(c.env.PLATFORM_DB, { action: "asset.revalue", actor_user_id: user.id, target_type: "FixedAsset", target_id: id, company_id: companyId, after: { old_cost: a.cost, new_cost: body.new_cost, delta }, ip: ipOf(c) });
+  const updated = await one<AssetRow>(db, `SELECT ${COLS} FROM fixed_assets WHERE id = ?`, id);
+  return ok(c, { item: updated, delta, voucher });
+});
+
+// ---------------------------------------------------------------------------
+// POST /:id/stocktake — KIỂM KÊ (doc 49 §7): ghi nhận đã đếm (còn/mất). Không GL.
+// ---------------------------------------------------------------------------
+const assetStocktakeSchema = z.object({
+  event_date: z.string().regex(DATE_RE).optional(),
+  found: z.boolean().optional().default(true),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+assetRoutes.post("/:id/stocktake", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+  await loadAsset(db, companyId, id);
+  const body = await parseBody(c, assetStocktakeSchema);
+  await logAssetEvent(db, companyId, id, user.id, "stocktake", body.event_date ?? null, null, null, body.found ? "found" : "missing", body.note ?? null, null);
+  await writeAudit(c.env.PLATFORM_DB, { action: "asset.stocktake", actor_user_id: user.id, target_type: "FixedAsset", target_id: id, company_id: companyId, after: { found: body.found }, ip: ipOf(c) });
+  return ok(c, { ok: true, found: body.found });
 });
