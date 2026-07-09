@@ -17,6 +17,9 @@ export type PartyRecord = {
   phone?: string | null;
   email?: string | null;
   status?: string | null;
+  // TK công nợ ngầm định (GET /parties/:id trả đủ) — để form chứng từ tự điền dòng đối ứng.
+  ar_account_id?: string | null;   // 131 (khách hàng)
+  ap_account_id?: string | null;   // 331 (nhà cung cấp)
 };
 
 const PARTY_TYPE_LABEL: Record<string, string> = {

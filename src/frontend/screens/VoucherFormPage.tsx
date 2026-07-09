@@ -267,6 +267,42 @@ export default function VoucherFormPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isNew, accounts, voucherType]);
 
+  // Chọn đối tượng → TỰ ĐIỀN dòng đối ứng (TK công nợ 131/331 của đối tượng) + Diễn giải,
+  // giống MISA. Chỉ khi tạo mới; không đè dòng đã có TK / diễn giải người dùng tự gõ.
+  const partyFillRef = useRef<string>("");
+  const autoDescRef = useRef<string>("");
+  useEffect(() => {
+    if (!isNew) return;
+    const rec = partyDetailQuery.data;
+    if (!rec || !partyId || rec.id !== partyId || !accounts.length) return;
+    const key = `${partyId}|${voucherType}`;
+    if (partyFillRef.current === key) return;
+    partyFillRef.current = key;
+
+    // TK công nợ đối ứng: Chi/Mua → 331 (ap); còn lại (Thu/Bán) → 131 (ar). Fallback theo tiền tố.
+    const isPayable = voucherType === "PV" || voucherType === "PI";
+    const prefer = isPayable ? rec.ap_account_id : rec.ar_account_id;
+    const pfx = isPayable ? "331" : "131";
+    const acct = (prefer && accounts.find((a) => a.id === prefer))
+      || accounts.find((a) => (a.account_number ?? a.account_code ?? "").startsWith(pfx));
+    if (acct) {
+      setLines((prev) => {
+        const idx = prev.findIndex((l) => !l.account_id);
+        if (idx < 0) return prev;
+        const ls = [...prev];
+        ls[idx] = { ...ls[idx], account_id: acct.id, account_number: acct.account_number ?? acct.account_code, account_name: acct.account_name };
+        return ls;
+      });
+    }
+    // Diễn giải gợi ý theo loại + tên đối tượng (đè nếu đang trống hoặc bằng gợi ý trước).
+    const auto = voucherType === "RV" ? `Thu tiền của ${rec.name}`
+      : voucherType === "PV" ? `Chi tiền cho ${rec.name}`
+        : `Đối tượng: ${rec.name}`;
+    setDescription((prev) => (!prev.trim() || prev === autoDescRef.current ? auto : prev));
+    autoDescRef.current = auto;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isNew, partyDetailQuery.data, partyId, voucherType, accounts]);
+
   const sums = useMemo(() => sumJournal(lines), [lines]);
 
   // Kiểm tra dòng (doc 44 §D.5): ≥1 dòng · có TK · chỉ Nợ HOẶC Có.
@@ -368,6 +404,8 @@ export default function VoucherFormPage() {
     setDocumentDate(todayIso());
     setLines(seedForType(voucherType));
     setDirty(false);
+    partyFillRef.current = "";
+    autoDescRef.current = "";
   }
 
   /** Split-button Cất: Cất (ở lại) · Cất và Thêm · Cất và Đóng (doc 44 §D.8). */
