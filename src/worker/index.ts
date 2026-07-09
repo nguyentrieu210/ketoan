@@ -38,6 +38,7 @@ import {
 } from "./routes/lookups";
 import { defaultAccountRoutes, transferRuleRoutes } from "./routes/config-accounts";
 import { timesheetSymbolRoutes, timesheetRoutes } from "./routes/timesheets";
+import { cashRoutes } from "./routes/cash";
 
 const app = new Hono<AppEnv>();
 
@@ -107,6 +108,7 @@ app.route("/api/default-accounts", defaultAccountRoutes);
 app.route("/api/transfer-rules", transferRuleRoutes);
 app.route("/api/timesheet-symbols", timesheetSymbolRoutes);
 app.route("/api/timesheets", timesheetRoutes);
+app.route("/api/cash", cashRoutes);
 app.route("/api/reports", reportRoutes);
 app.route("/api/financial-statements", financialStatementsRoutes);
 app.route("/api/dashboard", dashboardRoutes);

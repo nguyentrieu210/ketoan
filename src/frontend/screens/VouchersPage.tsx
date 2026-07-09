@@ -64,6 +64,7 @@ export default function VouchersPage() {
   const [busy, setBusy] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<VItem | null>(null);
   const [cancelReason, setCancelReason] = useState("");
+  const [cashCount, setCashCount] = useState(false);
 
   const range = rangeOf(ky);
   const listQuery = useQuery({
@@ -183,6 +184,7 @@ export default function VouchersPage() {
           </div>
           {/* NVK */}
           <button onClick={() => nav("/chung-tu/moi")} style={menuBtn}>+ Chứng từ NVK</button>
+          <button onClick={() => setCashCount(true)} style={menuBtn}>☑ Kiểm kê quỹ</button>
           <div style={{ width: 1, height: 20, background: "var(--tk-border)", margin: "0 2px" }} />
           {/* Kỳ */}
           <div style={{ position: "relative" }}>
@@ -292,6 +294,65 @@ export default function VouchersPage() {
           </div>
         </div>
       )}
+
+      {cashCount && <CashCountDialog onClose={() => setCashCount(false)} onDone={() => { setCashCount(false); void qc.invalidateQueries({ queryKey: ["vouchers", currentId] }); void balQuery.refetch(); }} />}
+    </div>
+  );
+}
+
+/** Kiểm kê quỹ (doc 52 §3) — đếm tiền mặt vs sổ TK 111 → điều chỉnh thừa/thiếu (3381/1381). */
+function CashCountDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const currentId = useCompanyStore((s) => s.currentId);
+  const [accId, setAccId] = useState("");
+  const [counted, setCounted] = useState("");
+  const [date, setDate] = useState(todayIso());
+  const [busy, setBusy] = useState(false);
+  const accountsQuery = useQuery({
+    queryKey: ["cash-accounts", currentId], enabled: !!currentId, retry: false,
+    queryFn: () => api.get<{ items: Array<{ id: string; account_number: string | null; account_name: string; is_group: number; deleted_at: string | null }> }>("/accounts", { q: "111", limit: 200 }),
+  });
+  const cashAccounts = (accountsQuery.data?.items ?? []).filter((a) => Number(a.is_group) === 0 && !a.deleted_at && String(a.account_number ?? "").startsWith("11"));
+  const balQuery = useQuery({
+    queryKey: ["cash-balance", accId, date], enabled: !!accId, retry: false,
+    queryFn: () => api.get<{ book_balance: number }>("/cash/balance", { account_id: accId, to: date }),
+  });
+  const book = balQuery.data?.book_balance ?? 0;
+  const countedNum = Math.round(Number(String(counted).replace(/[^\d]/g, "")) || 0);
+  const diff = accId && counted !== "" ? countedNum - book : null;
+
+  async function submit() {
+    if (!accId) return toast.error("Chọn tài khoản quỹ.");
+    if (counted === "") return toast.error("Nhập số tiền thực đếm.");
+    setBusy(true);
+    try {
+      const res = await api.post<{ adjusted: boolean; diff: number }>("/cash/count", { cash_account_id: accId, counted_amount: countedNum, posting_date: date });
+      toast.success(res.adjusted ? `Đã ghi điều chỉnh kiểm kê (${res.diff > 0 ? "thừa +" : "thiếu "}${fmtAll(res.diff)}).` : "Quỹ khớp sổ, không cần điều chỉnh.");
+      onDone();
+    } catch (e) { toast.error(voucherErrorMessage(e, "Không kiểm kê được.")); } finally { setBusy(false); }
+  }
+
+  const lb: React.CSSProperties = { fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", display: "block", marginBottom: 4 };
+  const inp: React.CSSProperties = { height: 34, width: "100%", border: "1px solid var(--tk-border)", borderRadius: 7, padding: "0 10px", fontSize: "13px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none" };
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(16,24,40,.45)", display: "grid", placeItems: "center", zIndex: 210 }} onClick={onClose}>
+      <div style={{ width: "min(460px, 94vw)", background: "var(--tk-surface)", borderRadius: 13, boxShadow: "var(--tk-shadow-lg)", padding: 20 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 14 }}>Kiểm kê quỹ tiền mặt</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div style={{ gridColumn: "span 2" }}><label style={lb}>Tài khoản quỹ *</label><select value={accId} onChange={(e) => setAccId(e.target.value)} style={inp}><option value="">— Chọn TK 111 —</option>{cashAccounts.map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
+          <div><label style={lb}>Ngày kiểm kê</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inp} /></div>
+          <div><label style={lb}>Tiền thực đếm *</label><input value={counted} onChange={(e) => setCounted(e.target.value)} placeholder="0" style={{ ...inp, textAlign: "right" }} /></div>
+        </div>
+        {accId && (
+          <div style={{ marginTop: 12, fontSize: "12.5px", color: "var(--tk-muted)" }}>
+            Tồn theo sổ: <b style={{ fontVariantNumeric: "tabular-nums" }}>{fmtAll(book)}</b>
+            {diff != null && <> · Lệch: <b style={{ color: diff === 0 ? "var(--tk-faint)" : diff > 0 ? "var(--tk-success)" : "var(--tk-danger)", fontVariantNumeric: "tabular-nums" }}>{diff > 0 ? "+" : ""}{fmtAll(diff)}</b> {diff !== 0 && <span style={{ color: "var(--tk-faint)" }}>({diff > 0 ? "thừa: Nợ 111/Có 3381" : "thiếu: Nợ 1381/Có 111"})</span>}</>}
+          </div>
+        )}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 16 }}>
+          <button onClick={onClose} style={{ height: 36, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 8, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", cursor: "pointer" }}>Đóng</button>
+          <button disabled={busy} onClick={() => void submit()} style={{ height: 36, padding: "0 18px", border: "none", borderRadius: 8, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", opacity: busy ? 0.6 : 1 }}>Ghi điều chỉnh</button>
+        </div>
+      </div>
     </div>
   );
 }
