@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueries } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
@@ -59,30 +59,43 @@ const ROUTED: Record<string, string> = {
   "Loại tiền": "/danh-muc/loai-tien",
 };
 
+// Nguồn đếm số bản ghi cho từng danh mục (endpoint + tham số lọc). count = total ?? items.length.
+const COUNT_SOURCES: Record<string, { path: string; params?: Record<string, unknown> }> = {
+  "Hệ thống tài khoản": { path: "/accounts" },
+  "Khách hàng": { path: "/parties", params: { party_type: "customer" } },
+  "Nhà cung cấp": { path: "/parties", params: { party_type: "supplier" } },
+  "Nhân viên": { path: "/parties", params: { party_type: "employee" } },
+  "Nhóm khách hàng": { path: "/party-groups", params: { group_type: "customer" } },
+  "Nhóm nhà cung cấp": { path: "/party-groups", params: { group_type: "supplier" } },
+  "Hàng hóa, dịch vụ": { path: "/inventory/items" },
+  "Nhóm vật tư hàng hóa": { path: "/item-groups" },
+  "Kho": { path: "/warehouses" },
+  "Đơn vị tính": { path: "/units" },
+  "Tài khoản ngầm định": { path: "/default-accounts" },
+  "Tài khoản kết chuyển": { path: "/transfer-rules" },
+  "Khoản mục chi phí": { path: "/expense-items" },
+  "Đối tượng tập hợp chi phí": { path: "/cost-centers" },
+  "Công trình, dự án": { path: "/projects" },
+  "Loại công trình": { path: "/project-types" },
+  "Ngân hàng": { path: "/banks" },
+  "Tài khoản ngân hàng": { path: "/bank-accounts" },
+  "Phòng ban": { path: "/departments" },
+  "Loại tài sản cố định": { path: "/asset-categories", params: { category_type: "fixed_asset" } },
+  "Loại công cụ dụng cụ": { path: "/asset-categories", params: { category_type: "tool" } },
+  "Ký hiệu chấm công": { path: "/timesheet-symbols" },
+  "Điều khoản thanh toán": { path: "/payment-terms" },
+  "Loại tiền": { path: "/currencies" },
+  "Mã thống kê": { path: "/statistics-codes" },
+  "Mục thu / chi": { path: "/cashflow-categories" },
+  "Hợp đồng": { path: "/contracts" },
+};
+
 const TOTAL_ITEMS = HUB_GROUPS.reduce((a, g) => a + g.items.length, 0);
 
 export default function DanhMucHubPage() {
   const nav = useNavigate();
   const currentId = useCompanyStore((s) => s.currentId);
 
-  const accountsQuery = useQuery({
-    queryKey: ["accounts", "count", currentId],
-    enabled: !!currentId,
-    staleTime: 60_000,
-    queryFn: () => api.get<{ items: unknown[] }>("/accounts"),
-  });
-  const custQuery = useQuery({
-    queryKey: ["parties", "count", currentId, "customer"],
-    enabled: !!currentId,
-    staleTime: 60_000,
-    queryFn: () => api.get<{ total: number }>("/parties", { party_type: "customer", limit: 1 }),
-  });
-  const supQuery = useQuery({
-    queryKey: ["parties", "count", currentId, "supplier"],
-    enabled: !!currentId,
-    staleTime: 60_000,
-    queryFn: () => api.get<{ total: number }>("/parties", { party_type: "supplier", limit: 1 }),
-  });
   const seqQuery = useQuery({
     queryKey: ["sequences", currentId],
     enabled: !!currentId,
@@ -90,11 +103,27 @@ export default function DanhMucHubPage() {
     queryFn: () => api.get<{ items: SeqItem[] }>("/sequences"),
   });
 
+  // Đếm số bản ghi từng danh mục — data-driven (mỗi mục 1 endpoint), chạy song song.
+  const sourceEntries = Object.entries(COUNT_SOURCES);
+  const countQueries = useQueries({
+    queries: sourceEntries.map(([name, src]) => ({
+      queryKey: ["danhmuc-count", name, currentId],
+      enabled: !!currentId,
+      staleTime: 60_000,
+      retry: false,
+      queryFn: () => api.get<{ total?: number; items?: unknown[] }>(src.path, { limit: 500, ...(src.params ?? {}) }),
+    })),
+  });
+  const countByName = new Map(sourceEntries.map(([name], i) => [name, countQueries[i]]));
+
   function countOf(name: string): string {
-    if (name === "Hệ thống tài khoản") return accountsQuery.isLoading ? "…" : accountsQuery.data ? String(accountsQuery.data.items.length) : "—";
-    if (name === "Khách hàng") return custQuery.isLoading ? "…" : custQuery.data ? custQuery.data.total.toLocaleString("vi-VN") : "—";
-    if (name === "Nhà cung cấp") return supQuery.isLoading ? "…" : supQuery.data ? supQuery.data.total.toLocaleString("vi-VN") : "—";
-    return "—";
+    const q = countByName.get(name);
+    if (!q) return "—";
+    if (q.isLoading) return "…";
+    const d = q.data;
+    if (!d) return "—";
+    const n = d.total ?? (Array.isArray(d.items) ? d.items.length : 0);
+    return n.toLocaleString("vi-VN");
   }
 
   function openItem(name: string) {
