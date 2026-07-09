@@ -44,11 +44,12 @@ type PrepaidRow = {
   recognition_voucher_id: string | null; allocated_amount: number; allocated_periods: number;
   status: string; description: string | null; created_by: string | null;
   created_at: string; updated_at: string; deleted_at: string | null;
+  department_id: string | null;
 };
 const COLS =
   "id, company_id, type, code, name, total_amount, allocation_months, start_date, asset_account_id, " +
   "expense_account_id, source_account_id, recognition_voucher_id, allocated_amount, allocated_periods, " +
-  "status, description, created_by, created_at, updated_at, deleted_at";
+  "status, description, created_by, created_at, updated_at, deleted_at, department_id";
 
 export const prepaidRoutes = new Hono<AppEnv>();
 prepaidRoutes.use("*", authMiddleware);
@@ -128,7 +129,8 @@ prepaidRoutes.get("/:id", requirePermission(RESOURCE, "view"), async (c) => {
     ? { period_no: nextPeriod, posting_date: periodPostingDate(item.start_date, nextPeriod),
         amount: nextPeriod === item.allocation_months ? remaining : Math.round(item.total_amount / item.allocation_months) }
     : null;
-  return ok(c, { item, allocations, remaining, next: nextPlan });
+  const events = await all(db, "SELECT id, event_type, event_date, from_ref, to_ref, note, created_at FROM prepaid_events WHERE company_id = ? AND prepaid_id = ? ORDER BY created_at ASC", companyId, item.id);
+  return ok(c, { item, allocations, remaining, next: nextPlan, events });
 });
 
 // ---------------------------------------------------------------------------
@@ -229,4 +231,79 @@ prepaidRoutes.post("/:id/allocate", requirePermission(RESOURCE, "post"), async (
   const updated = await one<PrepaidRow>(db, `SELECT ${COLS} FROM prepaid_expenses WHERE id = ?`, id);
   await writeAudit(c.env.PLATFORM_DB, { action: "prepaid.allocate", actor_user_id: user.id, target_type: "Prepaid", target_id: id, company_id: companyId, after: { period_no: periodNo, amount }, ip: ipOf(c) });
   return ok(c, { item: updated, allocation: { period_no: periodNo, posting_date: postingDate, amount }, voucher });
+});
+
+// CCDC nghiệp vụ mở rộng (doc 54): Điều chuyển / Điều chỉnh / Kiểm kê. Không hạch toán GL.
+async function loadPrepaid(db: D1Database, companyId: string, id: string): Promise<PrepaidRow> {
+  const p = await one<PrepaidRow>(db, `SELECT ${COLS} FROM prepaid_expenses WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, id, companyId);
+  if (!p) throw new ApiError("PREPAID_NOT_FOUND", 404);
+  return p;
+}
+async function logPrepaidEvent(db: D1Database, companyId: string, prepaidId: string, userId: string, type: string, eventDate: string | null, fromRef: string | null, toRef: string | null, note: string | null) {
+  await db.prepare(`INSERT INTO prepaid_events (id, company_id, prepaid_id, event_type, event_date, from_ref, to_ref, note, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+    .bind(genId("pev"), companyId, prepaidId, type, eventDate, fromRef, toRef, note, userId, nowIso()).run();
+}
+
+// POST /:id/transfer — điều chuyển bộ phận (+ đổi TK chi phí phân bổ kỳ sau).
+const transferSchema = z.object({
+  department_id: z.string().trim().max(64).nullable().optional(),
+  expense_account_id: z.string().trim().max(64).nullable().optional(),
+  event_date: z.string().regex(DATE_RE).optional(),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+prepaidRoutes.post("/:id/transfer", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const p = await loadPrepaid(db, companyId, id);
+  const body = await parseBody(c, transferSchema);
+  const to = body.department_id ?? null;
+  const changedDept = (p.department_id ?? null) !== to;
+  const newExp = body.expense_account_id || p.expense_account_id;
+  if (!changedDept && newExp === p.expense_account_id) throw new ApiError("VALIDATION_ERROR", 422, "Không có thay đổi.");
+  await db.prepare("UPDATE prepaid_expenses SET department_id = ?, expense_account_id = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(to, newExp, nowIso(), id, companyId).run();
+  await logPrepaidEvent(db, companyId, id, user.id, "transfer", body.event_date ?? null, p.department_id ?? null, to, body.note ?? null);
+  await writeAudit(c.env.PLATFORM_DB, { action: "prepaid.transfer", actor_user_id: user.id, target_type: "Prepaid", target_id: id, company_id: companyId, after: { from: p.department_id, to, expense_account_id: newExp }, ip: ipOf(c) });
+  return ok(c, { item: await one<PrepaidRow>(db, `SELECT ${COLS} FROM prepaid_expenses WHERE id = ?`, id) });
+});
+
+// POST /:id/adjust — điều chỉnh số kỳ phân bổ (đổi mức phân bổ kỳ sau). Không GL.
+const adjustSchema = z.object({
+  allocation_months: z.number().int().min(1).max(1200),
+  event_date: z.string().regex(DATE_RE).optional(),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+prepaidRoutes.post("/:id/adjust", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const p = await loadPrepaid(db, companyId, id);
+  const body = await parseBody(c, adjustSchema);
+  if (body.allocation_months < p.allocated_periods) throw new ApiError("VALIDATION_ERROR", 422, `Số kỳ mới không được nhỏ hơn số kỳ đã phân bổ (${p.allocated_periods}).`);
+  if (body.allocation_months === p.allocation_months) throw new ApiError("VALIDATION_ERROR", 422, "Số kỳ không thay đổi.");
+  const newStatus = body.allocation_months === p.allocated_periods ? "completed" : (p.status === "completed" ? "active" : p.status);
+  await db.prepare("UPDATE prepaid_expenses SET allocation_months = ?, status = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(body.allocation_months, newStatus, nowIso(), id, companyId).run();
+  await logPrepaidEvent(db, companyId, id, user.id, "adjust", body.event_date ?? null, String(p.allocation_months), String(body.allocation_months), body.note ?? null);
+  await writeAudit(c.env.PLATFORM_DB, { action: "prepaid.adjust", actor_user_id: user.id, target_type: "Prepaid", target_id: id, company_id: companyId, after: { old_months: p.allocation_months, new_months: body.allocation_months }, ip: ipOf(c) });
+  return ok(c, { item: await one<PrepaidRow>(db, `SELECT ${COLS} FROM prepaid_expenses WHERE id = ?`, id) });
+});
+
+// POST /:id/stocktake — kiểm kê CCDC (ghi nhận đã đếm). Không GL.
+const stocktakeSchema = z.object({
+  event_date: z.string().regex(DATE_RE).optional(),
+  found: z.boolean().optional().default(true),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+prepaidRoutes.post("/:id/stocktake", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+  await loadPrepaid(db, companyId, id);
+  const body = await parseBody(c, stocktakeSchema);
+  await logPrepaidEvent(db, companyId, id, user.id, "stocktake", body.event_date ?? null, null, body.found ? "found" : "missing", body.note ?? null);
+  await writeAudit(c.env.PLATFORM_DB, { action: "prepaid.stocktake", actor_user_id: user.id, target_type: "Prepaid", target_id: id, company_id: companyId, after: { found: body.found }, ip: ipOf(c) });
+  return ok(c, { ok: true, found: body.found });
 });

@@ -12,14 +12,16 @@ import { formatDateVN, todayIso, voucherErrorMessage } from "@/shared/format";
 
 type PrepaidRow = {
   id: string; type: string; name: string; total_amount: number; allocation_months: number; start_date: string;
-  allocated_amount: number; allocated_periods: number; status: string;
+  allocated_amount: number; allocated_periods: number; status: string; department_id?: string | null;
 };
 type Account = { id: string; account_number: string | null; account_name: string; is_group: number; status: string; deleted_at: string | null };
+type PrepaidEvent = { id: string; event_type: string; event_date: string | null; from_ref: string | null; to_ref: string | null; note: string | null; created_at: string };
 type DetailResp = {
   item: PrepaidRow & { expense_account_id: string; source_account_id: string; description: string | null };
   allocations: Array<{ id: string; period_no: number; posting_date: string; amount: number; voucher_id: string | null }>;
   remaining: number;
   next: { period_no: number; posting_date: string; amount: number } | null;
+  events?: PrepaidEvent[];
 };
 
 const fmt = (n: number): string => Math.round(Number(n) || 0).toLocaleString("vi-VN");
@@ -138,6 +140,14 @@ export default function PrepaidPage() {
               <button onClick={() => setDetailId(null)} style={{ width: 30, height: 30, border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", cursor: "pointer", fontSize: 16 }}>×</button>
             </div>
             <div style={{ overflow: "auto" }}>
+              {detailQuery.data && (
+                <PrepaidOpsPanel
+                  item={detailQuery.data.item}
+                  events={detailQuery.data.events ?? []}
+                  accounts={accountsQuery.data?.items ?? []}
+                  onDone={() => { void qc.invalidateQueries({ queryKey: ["prepaid-detail", detailId] }); void qc.invalidateQueries({ queryKey: ["prepaid"] }); }}
+                />
+              )}
               <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0 }}>
                 <thead><tr><th style={th}>Kỳ</th><th style={th}>Ngày ghi sổ</th><th style={{ ...th, textAlign: "right" }}>Giá trị phân bổ</th></tr></thead>
                 <tbody>
@@ -166,6 +176,73 @@ export default function PrepaidPage() {
 }
 
 /** Form ghi nhận CCDC / chi phí trả trước. */
+/** Panel CCDC nghiệp vụ (doc 54): Điều chuyển bộ phận · Điều chỉnh số kỳ · Kiểm kê + lịch sử. */
+const PEV_LABEL: Record<string, string> = { transfer: "Điều chuyển", adjust: "Điều chỉnh", stocktake: "Kiểm kê" };
+function PrepaidOpsPanel({ item, events, accounts, onDone }: { item: DetailResp["item"]; events: PrepaidEvent[]; accounts: Account[]; onDone: () => void }) {
+  const currentId = useCompanyStore((s) => s.currentId);
+  const [op, setOp] = useState<null | "transfer" | "adjust" | "stocktake">(null);
+  const [busy, setBusy] = useState(false);
+  const [dept, setDept] = useState(item.department_id ?? "");
+  const [expAcc, setExpAcc] = useState(item.expense_account_id ?? "");
+  const [months, setMonths] = useState(String(item.allocation_months));
+  const [date, setDate] = useState(todayIso());
+  const [note, setNote] = useState("");
+  const deptsQ = useQuery({ queryKey: ["departments", currentId], enabled: !!currentId, retry: false, queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/departments", { status: "active", limit: 500 }) });
+  const depts = deptsQ.data?.items ?? [];
+  const expAccounts = accounts.filter((a) => Number(a.is_group) === 0 && !a.deleted_at && /^(62|64|627|641|642)/.test(String(a.account_number ?? "")));
+  const disabled = item.status !== "active";
+  const lb: React.CSSProperties = { fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)", display: "block", marginBottom: 3 };
+  const inp: React.CSSProperties = { height: 30, width: "100%", border: "1px solid var(--tk-border)", borderRadius: 6, padding: "0 8px", fontSize: "12.5px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none" };
+
+  async function run() {
+    setBusy(true);
+    try {
+      if (op === "transfer") await api.post(`/prepaid/${item.id}/transfer`, { department_id: dept || null, expense_account_id: expAcc || null, event_date: date, note: note || null });
+      else if (op === "adjust") await api.post(`/prepaid/${item.id}/adjust`, { allocation_months: Math.round(Number(months) || 0), event_date: date, note: note || null });
+      else if (op === "stocktake") await api.post(`/prepaid/${item.id}/stocktake`, { event_date: date, found: true, note: note || null });
+      toast.success("Đã ghi nhận nghiệp vụ."); setOp(null); setNote(""); onDone();
+    } catch (e) { toast.error(voucherErrorMessage(e, "Không thực hiện được nghiệp vụ.")); } finally { setBusy(false); }
+  }
+  const opBtn = (active: boolean): React.CSSProperties => ({ height: 30, padding: "0 12px", border: `1px solid ${active ? "var(--tk-primary)" : "var(--tk-border)"}`, borderRadius: 7, background: active ? "var(--tk-primary-soft)" : "var(--tk-surface)", color: active ? "var(--tk-primary)" : "var(--tk-text)", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" });
+
+  return (
+    <div style={{ padding: "12px 18px", borderBottom: "1px solid var(--tk-border)", background: "var(--tk-surface2)" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button onClick={() => setOp(op === "transfer" ? null : "transfer")} disabled={disabled} style={opBtn(op === "transfer")}>⇄ Điều chuyển</button>
+        <button onClick={() => setOp(op === "adjust" ? null : "adjust")} disabled={disabled} style={opBtn(op === "adjust")}>≈ Điều chỉnh kỳ</button>
+        <button onClick={() => setOp(op === "stocktake" ? null : "stocktake")} disabled={disabled} style={opBtn(op === "stocktake")}>☑ Kiểm kê</button>
+      </div>
+      {op && (
+        <div style={{ marginTop: 10, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, alignItems: "end" }}>
+          {op === "transfer" && <>
+            <div><label style={lb}>Bộ phận sử dụng</label><select value={dept} onChange={(e) => setDept(e.target.value)} style={inp}><option value="">— Không —</option>{depts.map((d) => <option key={d.id} value={d.id}>{d.code} - {d.name}</option>)}</select></div>
+            <div><label style={lb}>TK chi phí phân bổ (kỳ sau)</label><select value={expAcc} onChange={(e) => setExpAcc(e.target.value)} style={inp}>{expAccounts.map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
+          </>}
+          {op === "adjust" && <div><label style={lb}>Số kỳ phân bổ (mới)</label><input value={months} onChange={(e) => setMonths(e.target.value)} style={{ ...inp, textAlign: "right" }} /></div>}
+          <div><label style={lb}>Ngày</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inp} /></div>
+          <div><label style={lb}>Ghi chú</label><input value={note} onChange={(e) => setNote(e.target.value)} style={inp} /></div>
+          <div style={{ gridColumn: "span 2", display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button onClick={() => setOp(null)} style={{ height: 30, padding: "0 12px", border: "1px solid var(--tk-border)", borderRadius: 6, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12px", cursor: "pointer" }}>Hủy</button>
+            <button disabled={busy} onClick={() => void run()} style={{ height: 30, padding: "0 16px", border: "none", borderRadius: 6, background: "var(--tk-primary)", color: "#fff", fontSize: "12px", fontWeight: 600, cursor: "pointer", opacity: busy ? 0.6 : 1 }}>Ghi nhận</button>
+          </div>
+        </div>
+      )}
+      {events.length > 0 && (
+        <div style={{ marginTop: 10, fontSize: "11.5px" }}>
+          <div style={{ fontWeight: 600, color: "var(--tk-muted)", marginBottom: 4 }}>Lịch sử nghiệp vụ</div>
+          {events.map((ev) => (
+            <div key={ev.id} style={{ display: "flex", gap: 8, padding: "2px 0", color: "var(--tk-muted)" }}>
+              <span style={{ minWidth: 84, fontWeight: 600, color: "var(--tk-text)" }}>{PEV_LABEL[ev.event_type] ?? ev.event_type}</span>
+              <span style={{ minWidth: 84, fontVariantNumeric: "tabular-nums" }}>{ev.event_date ? formatDateVN(ev.event_date) : "—"}</span>
+              <span>{ev.note ?? ""}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RegisterForm({ accounts, onClose, onDone }: { accounts: Account[]; onClose: () => void; onDone: () => void }) {
   const [type, setType] = useState<"ccdc" | "prepaid">("ccdc");
   const [name, setName] = useState("");
