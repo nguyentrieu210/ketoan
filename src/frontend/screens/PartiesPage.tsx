@@ -20,6 +20,8 @@ import { Sheet } from "@/components/ui/sheet";
 type PartyRow = {
   id: string; company_id: string; party_type: string; code: string; name: string;
   tax_code: string | null; phone: string | null; email: string | null; address: string | null; status: string;
+  // Nhân viên (view riêng khối 5a): chức danh / đơn vị / số TK.
+  job_title?: string | null; department_id?: string | null; bank_account?: string | null;
 };
 type PartyListResponse = { items: PartyRow[]; total: number; limit: number; offset: number; has_more: boolean };
 
@@ -82,6 +84,14 @@ export default function PartiesPage() {
       }),
   });
 
+  // View riêng cho Nhân viên (khối 5a): cột Chức danh / Đơn vị / Số TK. Nạp danh mục Phòng ban để resolve tên.
+  const isEmployeeView = partyType === "employee";
+  const deptsQuery = useQuery({
+    queryKey: ["departments", currentId], enabled: !!currentId && isEmployeeView && canView, retry: false,
+    queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/departments", { status: "active", limit: 500 }),
+  });
+  const deptMap = new Map((deptsQuery.data?.items ?? []).map((d) => [d.id, d.name]));
+
   const items = query.data?.items ?? [];
   const total = query.data?.total ?? 0;
   const from = total === 0 ? 0 : page * LIMIT + 1;
@@ -123,12 +133,12 @@ export default function PartiesPage() {
           <nav style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "12.5px", color: "var(--tk-faint)" }}>
             <span onClick={() => nav("/danh-muc")} style={{ color: "var(--tk-muted)", cursor: "pointer" }}>Danh mục</span>
             <span>/</span>
-            <span style={{ color: "var(--tk-text)", fontWeight: 600 }}>Đối tượng (KH / NCC)</span>
+            <span style={{ color: "var(--tk-text)", fontWeight: 600 }}>{isEmployeeView ? "Nhân viên" : "Đối tượng (KH / NCC)"}</span>
           </nav>
           <div style={{ flex: 1 }} />
           {canCreate && (
             <button onClick={() => setForm({ mode: "create", party: null })} style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 12px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
-              <svg viewBox="0 0 20 20" width={13} height={13} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M10 4.5v11M4.5 10h11" /></svg>Thêm đối tượng
+              <svg viewBox="0 0 20 20" width={13} height={13} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M10 4.5v11M4.5 10h11" /></svg>{isEmployeeView ? "Thêm nhân viên" : "Thêm đối tượng"}
             </button>
           )}
         </div>
@@ -163,11 +173,21 @@ export default function PartiesPage() {
                 <table style={{ width: "100%", minWidth: 860, borderCollapse: "separate", borderSpacing: 0, fontSize: 13 }}>
                   <thead><tr>
                     <th style={{ ...th, width: 48 }}>STT</th>
-                    <th style={{ ...th, width: 120 }}>Mã</th>
-                    <th style={th}>Tên đối tượng</th>
-                    <th style={{ ...th, width: 130 }}>Loại</th>
-                    <th style={{ ...th, width: 140 }}>MST</th>
-                    <th style={th}>Liên hệ</th>
+                    <th style={{ ...th, width: 120 }}>{isEmployeeView ? "Mã NV" : "Mã"}</th>
+                    <th style={th}>{isEmployeeView ? "Tên nhân viên" : "Tên đối tượng"}</th>
+                    {isEmployeeView ? (
+                      <>
+                        <th style={{ ...th, width: 170 }}>Chức danh</th>
+                        <th style={{ ...th, width: 170 }}>Tên đơn vị</th>
+                        <th style={th}>Số tài khoản</th>
+                      </>
+                    ) : (
+                      <>
+                        <th style={{ ...th, width: 130 }}>Loại</th>
+                        <th style={{ ...th, width: 140 }}>MST</th>
+                        <th style={th}>Liên hệ</th>
+                      </>
+                    )}
                     <th style={{ ...th, width: 130 }}>Trạng thái</th>
                     <th style={{ ...th, width: 84 }} />
                   </tr></thead>
@@ -200,14 +220,24 @@ export default function PartiesPage() {
                           <td style={{ ...td, color: "var(--tk-faint)", fontVariantNumeric: "tabular-nums" }}>{page * LIMIT + i + 1}</td>
                           <td style={{ ...td, fontWeight: 600, color: "var(--tk-primary)", fontVariantNumeric: "tabular-nums", fontSize: "12.5px" }}>{p.code}</td>
                           <td style={{ ...td, fontWeight: 500 }}>{p.name}</td>
-                          <td style={td}>
-                            <span style={{ display: "inline-flex", alignItems: "center", height: 21, padding: "0 9px", borderRadius: 99, background: m.bg, color: m.cl, fontSize: 11, fontWeight: 600, whiteSpace: "nowrap" }}>{m.label}</span>
-                          </td>
-                          <td style={{ ...td, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums" }}>{p.tax_code || "—"}</td>
-                          <td style={td}>
-                            <div style={{ fontVariantNumeric: "tabular-nums" }}>{p.phone || <span style={{ color: "var(--tk-faint)" }}>—</span>}</div>
-                            {p.email && <div style={{ fontSize: 11, color: "var(--tk-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 200 }}>{p.email}</div>}
-                          </td>
+                          {isEmployeeView ? (
+                            <>
+                              <td style={{ ...td, color: "var(--tk-muted)" }}>{p.job_title || "—"}</td>
+                              <td style={{ ...td, color: "var(--tk-muted)" }}>{p.department_id ? (deptMap.get(p.department_id) ?? "—") : "—"}</td>
+                              <td style={{ ...td, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums" }}>{p.bank_account || "—"}</td>
+                            </>
+                          ) : (
+                            <>
+                              <td style={td}>
+                                <span style={{ display: "inline-flex", alignItems: "center", height: 21, padding: "0 9px", borderRadius: 99, background: m.bg, color: m.cl, fontSize: 11, fontWeight: 600, whiteSpace: "nowrap" }}>{m.label}</span>
+                              </td>
+                              <td style={{ ...td, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums" }}>{p.tax_code || "—"}</td>
+                              <td style={td}>
+                                <div style={{ fontVariantNumeric: "tabular-nums" }}>{p.phone || <span style={{ color: "var(--tk-faint)" }}>—</span>}</div>
+                                {p.email && <div style={{ fontSize: 11, color: "var(--tk-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 200 }}>{p.email}</div>}
+                              </td>
+                            </>
+                          )}
                           <td style={td}>
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 21, padding: "0 9px", borderRadius: 99, background: active ? "var(--tk-success-soft)" : "var(--tk-gray-soft)", color: active ? "var(--tk-success)" : "var(--tk-muted)", fontSize: 11, fontWeight: 600 }}>
                               <span style={{ width: 6, height: 6, borderRadius: 99, background: "currentColor" }} />{active ? "Đang giao dịch" : "Ngừng theo dõi"}
