@@ -13,6 +13,8 @@ import { requirePermission } from "../middleware/permission";
 import { resolveCompany } from "../middleware/company";
 import { pickTarget } from "../lib/ledger";
 import { postVoucher, cancelVoucher, assertAccountsPostable } from "../lib/posting";
+import { assertCogsStock, issueStockCogs, reverseStockCogs, loadCogsItem } from "../lib/stock";
+import { resolveWarehouse } from "../lib/warehouse";
 import {
   computeInvoiceTotals,
   buildInvoiceVoucherLines,
@@ -156,7 +158,7 @@ invoiceRoutes.get("/:id", requirePermission(RESOURCE, "view"), async (c) => {
   const lines = await all(
     db,
     `SELECT l.id, l.line_no, l.description, l.quantity, l.unit_price, l.account_id, l.amount, l.tax_rate, l.tax_amount,
-            a.account_number AS account_number, a.account_name AS account_name
+            l.item_id, l.warehouse_id, a.account_number AS account_number, a.account_name AS account_name
        FROM invoice_lines l LEFT JOIN accounts a ON a.id = l.account_id
       WHERE l.invoice_id = ? ORDER BY l.line_no ASC`,
     inv.id,
@@ -217,6 +219,8 @@ const lineSchema = z.object({
   unit_price: money.nullable().optional(),
   amount: money,
   tax_rate: TAX_RATE.optional().default(10),
+  item_id: z.string().trim().max(64).nullable().optional(),       // doc 50: hàng hóa → giá vốn tự động
+  warehouse_id: z.string().trim().max(64).nullable().optional(),  // kho xuất
 });
 
 const createSchema = z.object({
@@ -271,10 +275,10 @@ invoiceRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
     stmts.push(
       db
         .prepare(
-          `INSERT INTO invoice_lines (id, invoice_id, line_no, description, quantity, unit_price, account_id, amount, tax_rate, tax_amount)
-           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          `INSERT INTO invoice_lines (id, invoice_id, line_no, description, quantity, unit_price, account_id, amount, tax_rate, tax_amount, item_id, warehouse_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
         )
-        .bind(genId("ivl"), id, i + 1, l.description ?? null, src.quantity ?? null, src.unit_price ?? null, l.account_id, l.amount, l.tax_rate ?? null, l.tax_amount),
+        .bind(genId("ivl"), id, i + 1, l.description ?? null, src.quantity ?? null, src.unit_price ?? null, l.account_id, l.amount, l.tax_rate ?? null, l.tax_amount, src.item_id ?? null, src.warehouse_id ?? null),
     );
   });
   await db.batch(stmts);
@@ -371,10 +375,10 @@ invoiceRoutes.patch("/:id", requirePermission(RESOURCE, "update"), async (c) => 
       stmts.push(
         db
           .prepare(
-            `INSERT INTO invoice_lines (id, invoice_id, line_no, description, quantity, unit_price, account_id, amount, tax_rate, tax_amount)
-             VALUES (?,?,?,?,?,?,?,?,?,?)`,
+            `INSERT INTO invoice_lines (id, invoice_id, line_no, description, quantity, unit_price, account_id, amount, tax_rate, tax_amount, item_id, warehouse_id)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
           )
-          .bind(genId("ivl"), id, i + 1, l.description ?? null, src.quantity ?? null, src.unit_price ?? null, l.account_id, l.amount, l.tax_rate ?? null, l.tax_amount),
+          .bind(genId("ivl"), id, i + 1, l.description ?? null, src.quantity ?? null, src.unit_price ?? null, l.account_id, l.amount, l.tax_rate ?? null, l.tax_amount, src.item_id ?? null, src.warehouse_id ?? null),
       );
     });
   }
@@ -433,6 +437,25 @@ invoiceRoutes.post("/:id/post", requirePermission(RESOURCE, "post"), async (c) =
     db, "SELECT account_id, amount, tax_rate, description FROM invoice_lines WHERE invoice_id = ? ORDER BY line_no ASC", id,
   );
   const { lines, netAmount, taxAmount, totalAmount } = computeInvoiceTotals(rawLines);
+
+  // doc 50: bán hàng → GIÁ VỐN TỰ ĐỘNG. Lập kế hoạch xuất kho cho các dòng gắn hàng hóa
+  // (track tồn) + PRE-CHECK tồn TRƯỚC khi ghi sổ doanh thu (tránh ghi doanh thu rồi lỗi giá vốn).
+  const cogsPlan: Array<{ item: Awaited<ReturnType<typeof loadCogsItem>>; warehouseId: string; qty: number }> = [];
+  if (direction === "sales") {
+    const itemLines = await all<{ item_id: string | null; warehouse_id: string | null; quantity: number | null }>(
+      db, "SELECT item_id, warehouse_id, quantity FROM invoice_lines WHERE invoice_id = ? AND item_id IS NOT NULL ORDER BY line_no ASC", id,
+    );
+    for (const il of itemLines) {
+      const qty = Number(il.quantity ?? 0);
+      if (!il.item_id || qty <= 0) continue;
+      const item = await loadCogsItem(db, companyId, il.item_id);
+      if (!item || item.track_inventory === 0) continue; // dịch vụ / không theo dõi tồn → không giá vốn
+      const warehouseId = await resolveWarehouse(db, companyId, il.warehouse_id);
+      await assertCogsStock(db, companyId, il.item_id, warehouseId, qty);
+      cogsPlan.push({ item, warehouseId, qty });
+    }
+  }
+
   const voucherLines = buildInvoiceVoucherLines({
     direction,
     controlAccountId: inv.control_account_id,
@@ -492,12 +515,27 @@ invoiceRoutes.post("/:id/post", requirePermission(RESOURCE, "post"), async (c) =
     .bind(voucher.id, voucher.voucher_no, netAmount, taxAmount, totalAmount, user.id, now, now, id, companyId)
     .run();
 
+  // doc 50: sinh giá vốn tự động (Nợ 632 / Có 156) + trừ kho cho từng dòng hàng hóa.
+  // Đã pre-check tồn ở trên nên bước này an toàn; mỗi dòng 1 chứng từ + 1 liên kết invoice_cogs.
+  const cogsVouchers: Array<{ item_id: string; value: number; voucher_id: string | null }> = [];
+  let cogsTotal = 0;
+  for (const plan of cogsPlan) {
+    if (!plan.item) continue;
+    const res = await issueStockCogs(db, companyId, user.id, plan.item, plan.warehouseId, plan.qty, inv.posting_date, inv.party_id);
+    await db.prepare(
+      `INSERT INTO invoice_cogs (id, company_id, invoice_id, item_id, warehouse_id, qty, value, voucher_id, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+    ).bind(genId("icg"), companyId, id, plan.item.id, plan.warehouseId, plan.qty, res.value, res.voucher_id, nowIso()).run();
+    cogsVouchers.push({ item_id: plan.item.id, value: res.value, voucher_id: res.voucher_id });
+    cogsTotal += res.value;
+  }
+
   const after = await one<InvoiceRow>(db, `SELECT ${INVOICE_COLS} FROM invoices WHERE id = ?`, id);
   await writeAudit(c.env.PLATFORM_DB, {
     action: "invoice.posted", actor_user_id: user.id, target_type: "Invoice", target_id: id,
-    company_id: companyId, before: inv, after, ip: ipOf(c),
+    company_id: companyId, before: inv, after: { ...after, cogs_total: cogsTotal }, ip: ipOf(c),
   });
-  return ok(c, { item: after, voucher });
+  return ok(c, { item: after, voucher, cogs: cogsVouchers, cogs_total: cogsTotal });
 });
 
 // ---------------------------------------------------------------------------
@@ -520,6 +558,14 @@ invoiceRoutes.post("/:id/cancel", requirePermission(RESOURCE, "delete"), async (
 
   // Hủy chứng từ gốc (sinh GL đảo) — giữ nguyên guard hạn mức/khóa sổ của engine.
   await cancelVoucher(db, companyId, inv.voucher_id, body.cancel_reason, user.id, user.roles);
+
+  // doc 50: đảo giá vốn tự động — hủy chứng từ 632/156 + nhập lại tồn cho từng liên kết chưa đảo.
+  const cogsLinks = await all<{ id: string; item_id: string; warehouse_id: string; qty: number; value: number; voucher_id: string | null }>(
+    db, "SELECT id, item_id, warehouse_id, qty, value, voucher_id FROM invoice_cogs WHERE company_id = ? AND invoice_id = ? AND reversed = 0", companyId, id,
+  );
+  for (const link of cogsLinks) {
+    await reverseStockCogs(db, companyId, user.id, user.roles, link, `Hủy hóa đơn: ${body.cancel_reason.trim()}`);
+  }
 
   const now = nowIso();
   await db

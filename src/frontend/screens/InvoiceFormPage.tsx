@@ -13,14 +13,15 @@ import { todayIso, voucherErrorMessage } from "@/shared/format";
 
 type Party = { id: string; name: string; tax_code: string | null };
 type Account = { id: string; account_number: string | null; account_name: string; is_group: number; status: string; deleted_at: string | null };
-type LineState = { description: string; account_id: string; quantity: string; unit_price: string; amount: string; tax_rate: string };
+type LineState = { description: string; account_id: string; quantity: string; unit_price: string; amount: string; tax_rate: string; item_id: string };
+type InvItem = { id: string; code: string | null; name: string; sale_price?: number | null; revenue_account_id?: string | null; vat_rate?: string | null; track_inventory?: number | null };
 type InvoiceDetail = {
   item: {
     id: string; direction: string; invoice_no: string | null; posting_date: string; status: string;
     party_id: string; invoice_symbol: string | null; invoice_number: string | null; invoice_date: string | null; description: string | null;
     net_amount: number; tax_amount: number; total_amount: number; voucher_id: string | null;
   };
-  lines: Array<{ description: string | null; account_id: string; quantity: number | null; unit_price: number | null; amount: number; tax_rate: number | null }>;
+  lines: Array<{ description: string | null; account_id: string; quantity: number | null; unit_price: number | null; amount: number; tax_rate: number | null; item_id?: string | null; warehouse_id?: string | null }>;
   voucher: { voucher_no: string; status: string } | null;
 };
 
@@ -31,7 +32,7 @@ const toInt = (s: string): number => { const n = Math.round(Number(String(s).rep
 const fmt = (n: number): string => Math.round(Number(n) || 0).toLocaleString("vi-VN");
 const rateNum = (s: string): number | null => (s === "kct" ? null : Number(s));
 const lineTax = (amount: number, rate: number | null): number => (rate === null || rate === 0 ? 0 : Math.round((amount * rate) / 100));
-const emptyLine = (): LineState => ({ description: "", account_id: "", quantity: "", unit_price: "", amount: "", tax_rate: "10" });
+const emptyLine = (): LineState => ({ description: "", account_id: "", quantity: "", unit_price: "", amount: "", tax_rate: "10", item_id: "" });
 
 export default function InvoiceFormPage() {
   const nav = useNavigate();
@@ -75,7 +76,7 @@ export default function InvoiceFormPage() {
     setLines(d.lines.length ? d.lines.map((l) => ({
       description: l.description ?? "", account_id: l.account_id,
       quantity: l.quantity != null ? String(l.quantity) : "", unit_price: l.unit_price != null ? String(l.unit_price) : "",
-      amount: String(l.amount), tax_rate: l.tax_rate == null ? "kct" : String(l.tax_rate),
+      amount: String(l.amount), tax_rate: l.tax_rate == null ? "kct" : String(l.tax_rate), item_id: l.item_id ?? "",
     })) : [emptyLine()]);
   }, [detailQuery.data]);
 
@@ -83,6 +84,12 @@ export default function InvoiceFormPage() {
     queryKey: ["parties", direction, currentId], enabled: !!currentId, retry: false,
     queryFn: () => api.get<{ items: Party[] }>("/parties", { party_type: isSales ? "customer" : "supplier", status: "active", limit: 500 }),
   });
+  // Bán hàng: danh sách hàng hóa để gắn vào dòng → giá vốn tự động khi ghi sổ (doc 50).
+  const itemsQuery = useQuery({
+    queryKey: ["inv-items-sale", currentId], enabled: !!currentId && isSales, retry: false,
+    queryFn: () => api.get<{ items: InvItem[] }>("/inventory/items", { limit: 1000 }),
+  });
+  const invItems = itemsQuery.data?.items ?? [];
   const accountsQuery = useQuery({
     queryKey: ["accounts-flat", currentId], enabled: !!currentId, retry: false,
     queryFn: () => api.get<{ items: Account[] }>("/accounts", { limit: 1000 }),
@@ -116,6 +123,22 @@ export default function InvoiceFormPage() {
   }
   const addLine = () => setLines((ls) => [...ls, emptyLine()]);
   const delLine = (i: number) => setLines((ls) => (ls.length > 1 ? ls.filter((_, idx) => idx !== i) : ls));
+  // Chọn hàng hóa cho dòng bán → gán item_id + tự điền diễn giải/TK doanh thu/đơn giá.
+  function pickItem(i: number, itemId: string) {
+    const it = invItems.find((x) => x.id === itemId);
+    setLines((ls) => ls.map((l, idx) => {
+      if (idx !== i) return l;
+      const next = { ...l, item_id: itemId };
+      if (it) {
+        if (!next.description) next.description = it.name;
+        if (it.revenue_account_id) next.account_id = it.revenue_account_id;
+        if (!next.unit_price && it.sale_price) next.unit_price = String(it.sale_price);
+        if (it.vat_rate) next.tax_rate = it.vat_rate;
+        if (next.quantity && next.unit_price) next.amount = String(Math.round(toInt(next.quantity) * toInt(next.unit_price)));
+      }
+      return next;
+    }));
+  }
 
   function buildBody() {
     const cleanLines = lines
@@ -124,6 +147,7 @@ export default function InvoiceFormPage() {
         account_id: l.account_id, description: l.description || null,
         quantity: l.quantity ? Number(l.quantity) : null, unit_price: l.unit_price ? toInt(l.unit_price) : null,
         amount: toInt(l.amount), tax_rate: rateNum(l.tax_rate),
+        item_id: isSales && l.item_id ? l.item_id : null,
       }));
     return {
       direction, posting_date: postingDate, party_id: partyId,
@@ -233,7 +257,15 @@ export default function InvoiceFormPage() {
                 {lines.map((l, i) => (
                   <tr key={i}>
                     <td style={{ ...cell, textAlign: "center", color: "var(--tk-faint)" }}>{i + 1}</td>
-                    <td style={cell}><input value={l.description} disabled={readonly} onChange={(e) => setLine(i, { description: e.target.value })} placeholder="Tên hàng hóa / dịch vụ" style={{ ...cellInput, textAlign: "left" }} /></td>
+                    <td style={cell}>
+                      {isSales && (
+                        <select value={l.item_id} disabled={readonly} onChange={(e) => pickItem(i, e.target.value)} title="Chọn hàng hóa → giá vốn tự động khi ghi sổ" style={{ ...cellInput, textAlign: "left", cursor: "pointer", marginBottom: 3, color: l.item_id ? "var(--tk-primary)" : "var(--tk-faint)" }}>
+                          <option value="">— Hàng hóa (giá vốn tự động) —</option>
+                          {invItems.map((it) => <option key={it.id} value={it.id}>{it.code ? it.code + " - " : ""}{it.name}</option>)}
+                        </select>
+                      )}
+                      <input value={l.description} disabled={readonly} onChange={(e) => setLine(i, { description: e.target.value })} placeholder="Tên hàng hóa / dịch vụ" style={{ ...cellInput, textAlign: "left" }} />
+                    </td>
                     <td style={cell}>
                       <select value={l.account_id} disabled={readonly} onChange={(e) => setLine(i, { account_id: e.target.value })} style={{ ...cellInput, textAlign: "left", cursor: "pointer" }}>
                         <option value="">— TK —</option>
@@ -265,7 +297,7 @@ export default function InvoiceFormPage() {
 
         {/* Định khoản gợi ý */}
         <div style={{ marginTop: 10, fontSize: "11.5px", color: "var(--tk-faint)" }}>
-          Định khoản khi ghi sổ: {isSales ? "Nợ 131 / Có 511 · Có 3331 (thuế đầu ra)" : "Nợ TK chi phí-tài sản · Nợ 133 (thuế được khấu trừ) / Có 331"}
+          Định khoản khi ghi sổ: {isSales ? "Nợ 131 / Có 511 · Có 3331 (thuế đầu ra). Dòng gắn hàng hóa còn tự sinh giá vốn Nợ 632 / Có 156 (BQGQ) + trừ kho." : "Nợ TK chi phí-tài sản · Nợ 133 (thuế được khấu trừ) / Có 331"}
         </div>
 
         {/* Hành động */}
