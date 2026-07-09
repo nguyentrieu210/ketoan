@@ -29,6 +29,7 @@ import { payrollRoutes } from "./routes/payroll";
 import { costingRoutes } from "./routes/costing";
 import { budgetRoutes } from "./routes/budget";
 import { analysisRoutes } from "./routes/analysis";
+import { costReportRoutes } from "./routes/costreport";
 import {
   partyGroupRoutes, itemGroupRoutes, warehouseRoutes, costCenterRoutes, projectTypeRoutes, projectRoutes,
   bankRoutes, departmentRoutes, assetCategoryRoutes, paymentTermRoutes, statisticsCodeRoutes,
@@ -82,6 +83,7 @@ app.route("/api/payroll", payrollRoutes);
 app.route("/api/costing", costingRoutes);
 app.route("/api/budget", budgetRoutes);
 app.route("/api/analysis", analysisRoutes);
+app.route("/api/cost-report", costReportRoutes);
 app.route("/api/party-groups", partyGroupRoutes);
 app.route("/api/item-groups", itemGroupRoutes);
 app.route("/api/warehouses", warehouseRoutes);

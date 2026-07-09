@@ -67,6 +67,9 @@ const lineSchema = z.object({
   party_type: z.string().trim().max(64).nullable().optional(),
   party_id: z.string().trim().max(128).nullable().optional(),
   description: z.string().trim().max(500).nullable().optional(),
+  // Phase 4: dimension quản trị (nullable) — chỉ metadata, không ảnh hưởng GL.
+  cost_center_id: z.string().trim().max(64).nullable().optional(),
+  expense_item_id: z.string().trim().max(64).nullable().optional(),
 });
 
 export const voucherRoutes = new Hono<AppEnv>();
@@ -287,12 +290,13 @@ voucherRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
       db
         .prepare(
           `INSERT INTO accounting_voucher_lines
-             (id, voucher_id, account_id, debit, credit, party_type, party_id, description, line_no)
-           VALUES (?,?,?,?,?,?,?,?,?)`,
+             (id, voucher_id, account_id, debit, credit, party_type, party_id, description, cost_center_id, expense_item_id, line_no)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
         )
         .bind(
           genId("vln"), id, l.account_id, l.debit, l.credit,
-          l.party_type ?? null, l.party_id ?? null, l.description ?? null, i + 1,
+          l.party_type ?? null, l.party_id ?? null, l.description ?? null,
+          l.cost_center_id ?? null, l.expense_item_id ?? null, i + 1,
         ),
     );
   });
@@ -399,12 +403,13 @@ voucherRoutes.patch("/:id", requirePermission(RESOURCE, "update"), async (c) => 
         db
           .prepare(
             `INSERT INTO accounting_voucher_lines
-               (id, voucher_id, account_id, debit, credit, party_type, party_id, description, line_no)
-             VALUES (?,?,?,?,?,?,?,?,?)`,
+               (id, voucher_id, account_id, debit, credit, party_type, party_id, description, cost_center_id, expense_item_id, line_no)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
           )
           .bind(
             genId("vln"), id, l.account_id, l.debit, l.credit,
-            l.party_type ?? null, l.party_id ?? null, l.description ?? null, i + 1,
+            l.party_type ?? null, l.party_id ?? null, l.description ?? null,
+            l.cost_center_id ?? null, l.expense_item_id ?? null, i + 1,
           ),
       );
     });

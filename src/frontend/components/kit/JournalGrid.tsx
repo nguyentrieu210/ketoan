@@ -1,9 +1,19 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/apiClient";
+import { useCompanyStore } from "@/stores/company";
 import { formatMoneyInput, parseMoney } from "@/shared/format";
 import { partyTypeForAccount } from "@/shared/vouchers";
 import { LinkField } from "@/components/kit/LinkField";
 import { AccountFormDialog, renderAccountOption, type AccountLite } from "@/components/forms/AccountFormDialog";
 import { PartyCombobox } from "@/components/vouchers/PartyCombobox";
+
+/** TK chi phí (6xx/8xx) — nơi gắn dimension khoản mục / đối tượng tập hợp CP (MISA). */
+function isExpenseAccount(number: string | null | undefined): boolean {
+  const n = String(number ?? "");
+  return n.startsWith("6") || n.startsWith("8");
+}
+type LookupOpt = { id: string; code: string; name: string };
 
 /* ============================================================================
  * JournalGrid — lưới hạch toán Nợ/Có (doc 44 §D.7), RESTYLE theo VoucherGrid.vue
@@ -30,6 +40,9 @@ export type JournalLine = {
   /** Đối tượng công nợ cấp dòng (tự gắn theo tiền tố TK 131/331/141/334). */
   party_type?: string | null;
   party_id?: string | null;
+  /** Dimension quản trị (Phase 4) — chỉ dùng cho TK chi phí 6xx/8xx. */
+  cost_center_id?: string | null;
+  expense_item_id?: string | null;
 };
 
 /** Tài khoản chọn được (is_group=0, active) — seed cho LinkField (khớp AccountLite). */
@@ -160,6 +173,8 @@ export type JournalGridProps = {
   showAccountName?: boolean;
   /** Bật cột "Đối tượng" tự gắn theo tiền tố TK 131/331/141/334 (mặc định bật). */
   enablePartyColumn?: boolean;
+  /** Bật cột dimension "Khoản mục / ĐT chi phí" cho TK 6xx/8xx (VoucherForm bật, OpeningBalance tắt). */
+  enableCostDimension?: boolean;
 };
 
 const X_ICON = (
@@ -183,8 +198,22 @@ export function JournalGrid({
   mobile,
   showAccountName = false,
   enablePartyColumn = true,
+  enableCostDimension = false,
 }: JournalGridProps) {
   const [hoverRow, setHoverRow] = useState<number | null>(null);
+  const currentId = useCompanyStore((s) => s.currentId);
+
+  // Danh mục dimension — chỉ tải khi bật (VoucherForm); không chặn nếu thiếu quyền.
+  const expenseItemsQuery = useQuery({
+    queryKey: ["expense-items", currentId], enabled: !!currentId && enableCostDimension, retry: false, staleTime: 60_000,
+    queryFn: () => api.get<{ items: LookupOpt[] }>("/expense-items", { status: "active", limit: 500 }),
+  });
+  const costCentersQuery = useQuery({
+    queryKey: ["cost-centers", currentId], enabled: !!currentId && enableCostDimension, retry: false, staleTime: 60_000,
+    queryFn: () => api.get<{ items: LookupOpt[] }>("/cost-centers", { status: "active", limit: 500 }),
+  });
+  const expenseItems = expenseItemsQuery.data?.items ?? [];
+  const costCenters = costCentersQuery.data?.items ?? [];
 
   const patch = (key: string, part: Partial<JournalLine>) =>
     onChange(lines.map((l) => (l.key === key ? { ...l, ...part } : l)));
@@ -236,6 +265,24 @@ export function JournalGrid({
 
   const canRemove = lines.length > 1 && !disabled;
 
+  // Ô chọn dimension (Khoản mục CP + Đối tượng tập hợp CP) — chỉ hiện cho TK 6xx/8xx.
+  const dimSelect: React.CSSProperties = { width: "100%", height: 28, border: "1px solid var(--tk-border)", borderRadius: 5, padding: "0 6px", fontSize: "11.5px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none" };
+  const dimCell = (l: JournalLine) => {
+    if (!isExpenseAccount(accNumberOf(l))) return <span style={{ fontSize: "12.5px", color: "var(--tk-faint)" }}>—</span>;
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <select value={l.expense_item_id ?? ""} disabled={disabled} onChange={(e) => patch(l.key, { expense_item_id: e.target.value || null })} style={dimSelect} title="Khoản mục chi phí">
+          <option value="">— Khoản mục —</option>
+          {expenseItems.map((x) => <option key={x.id} value={x.id}>{x.code} - {x.name}</option>)}
+        </select>
+        <select value={l.cost_center_id ?? ""} disabled={disabled} onChange={(e) => patch(l.key, { cost_center_id: e.target.value || null })} style={dimSelect} title="Đối tượng tập hợp chi phí">
+          <option value="">— Đối tượng CP —</option>
+          {costCenters.map((x) => <option key={x.id} value={x.id}>{x.code} - {x.name}</option>)}
+        </select>
+      </div>
+    );
+  };
+
   // Ô chọn đối tượng công nợ theo dòng (chỉ hiện khi TK cần đối tượng).
   const partyCell = (l: JournalLine) => {
     const reqType = enablePartyColumn ? partyTypeForAccount(accNumberOf(l)) : null;
@@ -285,6 +332,12 @@ export function JournalGrid({
                   {partyCell(l)}
                 </div>
               )}
+              {enableCostDimension && isExpenseAccount(accNumberOf(l)) && (
+                <div>
+                  <label style={{ display: "block", fontSize: "11.5px", color: "var(--tk-muted)", marginBottom: 3 }}>Khoản mục / ĐT chi phí</label>
+                  {dimCell(l)}
+                </div>
+              )}
               <div style={{ border: "1px solid var(--tk-border)", borderRadius: 7 }}>
                 <CellInput value={l.description} disabled={disabled} onChange={(v) => patch(l.key, { description: v })} onKeyDown={(e) => onRowEnter(e, i)} placeholder="Diễn giải dòng" />
               </div>
@@ -311,7 +364,7 @@ export function JournalGrid({
     <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
       <div style={{ border: "1px solid var(--tk-border)", borderRadius: 10, overflow: "visible", background: "var(--tk-surface)" }}>
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", minWidth: enablePartyColumn ? 900 : 720, borderCollapse: "separate", borderSpacing: 0, fontSize: 13 }}>
+          <table style={{ width: "100%", minWidth: (enablePartyColumn ? 900 : 720) + (enableCostDimension ? 200 : 0), borderCollapse: "separate", borderSpacing: 0, fontSize: 13 }}>
             <thead>
               <tr>
                 <th style={{ ...th, width: 34, padding: "7px 0 7px 14px" }}>#</th>
@@ -319,6 +372,7 @@ export function JournalGrid({
                 <th style={{ ...thR, width: 150 }}>Nợ</th>
                 <th style={{ ...thR, width: 150 }}>Có</th>
                 {enablePartyColumn && <th style={{ ...th, width: 190 }}>Đối tượng</th>}
+                {enableCostDimension && <th style={{ ...th, width: 200 }}>Khoản mục / ĐT chi phí</th>}
                 <th style={{ ...th, minWidth: 180 }}>Diễn giải</th>
                 <th style={{ ...th, width: 40 }} />
               </tr>
@@ -341,6 +395,7 @@ export function JournalGrid({
                   <td style={cell}><MoneyCell value={l.debit} disabled={disabled || l.credit > 0} onChange={(n) => setDebit(l.key, n)} onKeyDown={(e) => onRowEnter(e, i)} /></td>
                   <td style={cell}><MoneyCell value={l.credit} disabled={disabled || l.debit > 0} onChange={(n) => setCredit(l.key, n)} onKeyDown={(e) => onRowEnter(e, i)} /></td>
                   {enablePartyColumn && <td style={{ ...cell, minWidth: 180 }}>{partyCell(l)}</td>}
+                  {enableCostDimension && <td style={{ ...cell, width: 200, verticalAlign: "middle" }}>{dimCell(l)}</td>}
                   <td style={{ ...cell, minWidth: 180 }}>
                     <CellInput value={l.description} disabled={disabled} onChange={(v) => patch(l.key, { description: v })} onKeyDown={(e) => onRowEnter(e, i)} placeholder="Diễn giải…" muted />
                   </td>

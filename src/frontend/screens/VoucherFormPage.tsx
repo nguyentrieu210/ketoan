@@ -62,6 +62,7 @@ const BADGE: Record<string, { l: string; cl: string; bg: string }> = {
 function lineFromServer(l: {
   id: string; account_id: string; account_number?: string | null; account_name?: string | null;
   debit: number; credit: number; party_type?: string | null; party_id?: string | null; description: string | null;
+  cost_center_id?: string | null; expense_item_id?: string | null;
 }): JournalLine {
   return {
     key: `srv_${l.id}`,
@@ -73,6 +74,8 @@ function lineFromServer(l: {
     party_type: l.party_type ?? null,
     party_id: l.party_id ?? null,
     description: l.description ?? "",
+    cost_center_id: l.cost_center_id ?? null,
+    expense_item_id: l.expense_item_id ?? null,
   };
 }
 
@@ -310,6 +313,8 @@ export default function VoucherFormPage() {
         party_type: l.party_type ?? null,
         party_id: l.party_id ?? null,
         description: l.description || null,
+        cost_center_id: l.cost_center_id ?? null,
+        expense_item_id: l.expense_item_id ?? null,
       }));
     return {
       voucher_type: voucherType,
@@ -701,6 +706,7 @@ export default function VoucherFormPage() {
                   disabled={readonly}
                   mobile={isMobile}
                   showAccountName={showAccountName}
+                  enableCostDimension
                 />
                 {!readonly && lineIssues.length > 0 && (
                   <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginTop: 10, padding: "9px 12px", background: "var(--tk-warning-soft)", border: "1px solid var(--tk-warning-soft)", borderRadius: 8, color: "var(--tk-warning)" }}>

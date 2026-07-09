@@ -33,6 +33,7 @@ import GiaThanhPage from "@/screens/GiaThanhPage";
 import QuanLyHoaDonPage from "@/screens/QuanLyHoaDonPage";
 import NganSachPage from "@/screens/NganSachPage";
 import PhanTichPage from "@/screens/PhanTichPage";
+import ChiPhiTheoKhoanMucPage from "@/screens/ChiPhiTheoKhoanMucPage";
 import ProjectsPage from "@/screens/ProjectsPage";
 import ContractsPage from "@/screens/ContractsPage";
 import BankAccountsPage from "@/screens/BankAccountsPage";
@@ -101,6 +102,7 @@ export default function App() {
         <Route path="/gia-thanh" element={<GiaThanhPage />} />
         <Route path="/ngan-sach" element={<NganSachPage />} />
         <Route path="/phan-tich-tai-chinh" element={<PhanTichPage />} />
+        <Route path="/chi-phi-theo-khoan-muc" element={<ChiPhiTheoKhoanMucPage />} />
         <Route path="/ket-chuyen" element={<AllocationPage />} />
         <Route path="/ky-ke-toan" element={<PeriodsPage />} />
         <Route path="/so-du-ban-dau" element={<OpeningBalancePage />} />

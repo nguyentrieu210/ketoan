@@ -57,6 +57,7 @@ export type LineRow = {
   party_type: string | null;
   party_id: string | null;
   cost_center_id: string | null;
+  expense_item_id: string | null;
   description: string | null;
   line_no: number;
 };
