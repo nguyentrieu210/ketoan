@@ -48,11 +48,16 @@ type PartyRow = {
   updated_at: string;
 };
 
-// Cột mở rộng Phase 2 — dùng chung cho SELECT + INSERT + UPDATE.
+// Cột mở rộng — dùng chung cho SELECT + INSERT + UPDATE. Phase 2 (0016) + Nhân viên (0020).
 const EXTRA_COLS = [
   "is_organization", "group_id", "salesperson_id", "credit_limit", "payment_days",
   "payment_term_id", "ar_account_id", "ap_account_id", "foreign_name", "contact_person",
   "website", "invoice_email", "bank_account", "id_number", "is_internal",
+  // Nhân viên 1:1 MISA (0020)
+  "birth_date", "gender", "department_id", "job_title", "id_issue_date", "id_issue_place",
+  "passport_number", "landline", "base_salary", "salary_coefficient", "insurance_salary",
+  "allowance", "personal_tax_code", "dependents_count", "contract_type", "salary_account_id",
+  "bank_id", "bank_branch", "is_customer", "is_supplier",
 ] as const;
 
 const SELECT_COLS =
@@ -178,6 +183,27 @@ const extraShape = {
   bank_account: z.string().trim().max(64).nullable().optional(),
   id_number: z.string().trim().max(64).nullable().optional(),
   is_internal: z.coerce.number().int().min(0).max(1).nullable().optional(),
+  // Nhân viên 1:1 MISA (0020)
+  birth_date: z.string().trim().max(10).nullable().optional(),
+  gender: z.enum(["male", "female"]).nullable().optional(),
+  department_id: z.string().trim().max(64).nullable().optional(),
+  job_title: z.string().trim().max(128).nullable().optional(),
+  id_issue_date: z.string().trim().max(10).nullable().optional(),
+  id_issue_place: z.string().trim().max(255).nullable().optional(),
+  passport_number: z.string().trim().max(64).nullable().optional(),
+  landline: z.string().trim().max(64).nullable().optional(),
+  base_salary: z.coerce.number().int().min(0).nullable().optional(),
+  salary_coefficient: z.coerce.number().int().min(0).nullable().optional(),
+  insurance_salary: z.coerce.number().int().min(0).nullable().optional(),
+  allowance: z.coerce.number().int().min(0).nullable().optional(),
+  personal_tax_code: z.string().trim().max(64).nullable().optional(),
+  dependents_count: z.coerce.number().int().min(0).max(50).nullable().optional(),
+  contract_type: z.string().trim().max(32).nullable().optional(),
+  salary_account_id: z.string().trim().max(64).nullable().optional(),
+  bank_id: z.string().trim().max(64).nullable().optional(),
+  bank_branch: z.string().trim().max(255).nullable().optional(),
+  is_customer: z.coerce.number().int().min(0).max(1).nullable().optional(),
+  is_supplier: z.coerce.number().int().min(0).max(1).nullable().optional(),
 };
 
 const createSchema = z.object({
@@ -364,4 +390,49 @@ partyRoutes.delete("/:id", requirePermission(RESOURCE, "delete"), async (c) => {
     ip: ipOf(c),
   });
   return ok(c, { ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Người phụ thuộc giảm trừ TNCN của nhân viên (child table employee_dependents).
+// GET /:id/dependents · PUT /:id/dependents (thay toàn bộ danh sách).
+// ---------------------------------------------------------------------------
+partyRoutes.get("/:id/dependents", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const rows = await all(
+    db,
+    "SELECT id, full_name, relationship, tax_code, birth_date, deduction_from, deduction_to FROM employee_dependents WHERE company_id = ? AND employee_id = ? ORDER BY created_at ASC",
+    companyId, c.req.param("id"),
+  );
+  return ok(c, { items: rows });
+});
+
+const dependentSchema = z.object({
+  full_name: z.string().trim().min(1).max(255),
+  relationship: z.string().trim().max(64).nullable().optional(),
+  tax_code: z.string().trim().max(64).nullable().optional(),
+  birth_date: z.string().trim().max(10).nullable().optional(),
+  deduction_from: z.string().trim().max(10).nullable().optional(),
+  deduction_to: z.string().trim().max(10).nullable().optional(),
+});
+const dependentsSchema = z.object({ items: z.array(dependentSchema).max(50) });
+
+partyRoutes.put("/:id/dependents", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const employeeId = c.req.param("id");
+  const emp = await one<{ id: string }>(db, "SELECT id FROM parties WHERE id = ? AND company_id = ? AND deleted_at IS NULL", employeeId, companyId);
+  if (!emp) throw new ApiError("PARTY_NOT_FOUND", 404);
+  const body = await parseBody(c, dependentsSchema);
+  const now = nowIso();
+  const stmts = [db.prepare("DELETE FROM employee_dependents WHERE company_id = ? AND employee_id = ?").bind(companyId, employeeId)];
+  for (const d of body.items) {
+    stmts.push(
+      db.prepare(
+        "INSERT INTO employee_dependents (id, company_id, employee_id, full_name, relationship, tax_code, birth_date, deduction_from, deduction_to, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+      ).bind(genId("dep"), companyId, employeeId, d.full_name, d.relationship ?? null, d.tax_code ?? null, d.birth_date ?? null, d.deduction_from ?? null, d.deduction_to ?? null, now, now),
+    );
+  }
+  await db.batch(stmts);
+  return ok(c, { count: body.items.length });
 });

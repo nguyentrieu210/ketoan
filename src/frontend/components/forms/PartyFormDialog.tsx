@@ -43,6 +43,26 @@ export type PartyLite = {
   invoice_email?: string | null;
   bank_account?: string | null;
   id_number?: string | null;
+  // Nhân viên (0020)
+  birth_date?: string | null;
+  gender?: string | null;
+  department_id?: string | null;
+  job_title?: string | null;
+  id_issue_date?: string | null;
+  id_issue_place?: string | null;
+  passport_number?: string | null;
+  landline?: string | null;
+  base_salary?: number | null;
+  salary_coefficient?: number | null;
+  insurance_salary?: number | null;
+  allowance?: number | null;
+  personal_tax_code?: string | null;
+  dependents_count?: number | null;
+  contract_type?: string | null;
+  bank_id?: string | null;
+  bank_branch?: string | null;
+  is_customer?: number | null;
+  is_supplier?: number | null;
 };
 
 /** 3 loại đối tượng lập tay ở core (backend còn có "other" cho hệ thống). */

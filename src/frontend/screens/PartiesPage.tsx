@@ -6,6 +6,7 @@ import { api, ApiError } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
 import { useAuthStore, can } from "@/stores/auth";
 import { PartyFormDialog, type PartyLite } from "@/components/forms/PartyFormDialog";
+import { EmployeeFormDialog } from "@/components/forms/EmployeeFormDialog";
 import { Sheet } from "@/components/ui/sheet";
 
 /* ============================================================================
@@ -249,15 +250,24 @@ export default function PartiesPage() {
         )}
       </div>
 
-      {/* Form gốc Đối tượng (thêm/sửa) — Sheet phải; PartyFormDialog trả <SheetContent>. */}
+      {/* Form Đối tượng (thêm/sửa) — Sheet phải. Nhân viên dùng form riêng 1:1 MISA. */}
       <Sheet open={!!form} onOpenChange={(o) => { if (!o) setForm(null); }}>
         {form && (
-          <PartyFormDialog
-            mode={form.mode}
-            party={form.party}
-            defaultType={form.mode === "create" ? defaultCreateType : undefined}
-            onSaved={() => { setForm(null); void qc.invalidateQueries({ queryKey: ["parties"] }); }}
-          />
+          (form.mode === "edit" ? form.party?.party_type === "employee" : defaultCreateType === "employee") ? (
+            <EmployeeFormDialog
+              mode={form.mode}
+              party={form.party}
+              onClose={() => setForm(null)}
+              onSaved={(_rec, addNew) => { void qc.invalidateQueries({ queryKey: ["parties"] }); if (!addNew) setForm(null); }}
+            />
+          ) : (
+            <PartyFormDialog
+              mode={form.mode}
+              party={form.party}
+              defaultType={form.mode === "create" ? defaultCreateType : undefined}
+              onSaved={() => { setForm(null); void qc.invalidateQueries({ queryKey: ["parties"] }); }}
+            />
+          )
         )}
       </Sheet>
 
