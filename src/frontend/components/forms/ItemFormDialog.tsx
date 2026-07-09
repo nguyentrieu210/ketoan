@@ -51,7 +51,7 @@ const toNumOrNull = (s: string) => { const n = Number(String(s ?? "").replace(/[
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div style={{ border: "1px solid var(--tk-border)", borderRadius: 9, overflow: "hidden" }}>
+    <div style={{ border: "1px solid var(--tk-border)", borderRadius: 9, overflow: "hidden", flexShrink: 0 }}>
       <div style={{ padding: "8px 12px", background: "var(--tk-surface2)", borderBottom: "1px solid var(--tk-border)", fontSize: "12px", fontWeight: 700, color: "var(--tk-text)" }}>{title}</div>
       <div style={{ padding: 12 }}>{children}</div>
     </div>
@@ -196,7 +196,7 @@ export function ItemFormDialog({ mode, itemId, initialType, onSaved, onClose, on
   }
 
   const grid2: CSSProperties = { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 };
-  const grid3: CSSProperties = { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 };
+  const grid3: CSSProperties = { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, flexShrink: 0 };
 
   return (
     <SheetContent side="right" style={{ display: "flex", flexDirection: "column", gap: 0, padding: 0, width: 820, maxWidth: "100vw", background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "13.5px" }}>
