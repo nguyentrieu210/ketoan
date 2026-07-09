@@ -66,6 +66,26 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
   const items = query.data?.items ?? [];
   const byId = new Map(items.map((r) => [r.id, r])); // resolve parent_id → tên (cây phân cấp)
 
+  // Xuất Excel (CSV UTF-8 BOM để Excel đọc tiếng Việt) — client-side, không cần backend.
+  function exportCsv() {
+    const cols: Array<{ h: string; get: (r: Row) => string }> = [
+      { h: codeLabel, get: (r) => r.code },
+      { h: "Tên", get: (r) => r.name },
+      ...fields.map((f) => ({ h: f.label, get: (r: Row) => formatFieldValue(f, r[f.key], byId) })),
+      { h: "Trạng thái", get: (r) => (r.status === "active" ? "Đang dùng" : "Ngừng dùng") },
+      { h: "Ghi chú", get: (r) => r.note ?? "" },
+    ];
+    const esc = (s: string) => `"${String(s ?? "").replace(/"/g, '""')}"`;
+    const rows = [cols.map((c) => esc(c.h)).join(",")];
+    for (const r of items) rows.push(cols.map((c) => esc(c.get(r))).join(","));
+    const blob = new Blob(["﻿" + rows.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `${queryKey}.csv`; a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Đã xuất ${items.length} dòng ra Excel.`);
+  }
+
   async function doDelete() {
     if (!delTarget) return;
     setDeleting(true);
@@ -115,6 +135,11 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
                 <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Tìm ${codeLabel.toLowerCase()} / tên`} style={{ flex: 1, border: "none", outline: "none", background: "transparent", color: "var(--tk-text)", fontSize: "12.5px", fontFamily: "inherit", minWidth: 0 }} />
               </div>
               <div style={{ flex: 1 }} />
+              {items.length > 0 && (
+                <button onClick={exportCsv} title="Xuất Excel (CSV)" style={{ display: "flex", alignItems: "center", gap: 6, height: 32, padding: "0 11px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer", fontFamily: "inherit" }}>
+                  <svg viewBox="0 0 20 20" width={14} height={14} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d="M10 3v9m0 0l-3-3m3 3l3-3M4 15.5h12" /></svg>Xuất Excel
+                </button>
+              )}
               <button onClick={() => void query.refetch()} title="Tải lại" style={{ display: "grid", placeItems: "center", width: 32, height: 32, border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-muted)", cursor: "pointer" }}>
                 <svg viewBox="0 0 20 20" width={15} height={15} className={query.isFetching ? "animate-spin" : undefined} fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d="M15.5 6.5A6 6 0 106.5 15M15.5 3v3.5H12" /></svg>
               </button>
@@ -165,6 +190,11 @@ export function SimpleLookupPage(props: SimpleLookupPageProps) {
                               {canUpdate && (
                                 <button onClick={() => setForm({ mode: "edit", row: r })} title="Sửa" style={{ ...iconBtn, color: "var(--tk-muted)" }}>
                                   <svg viewBox="0 0 20 20" width={15} height={15} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M12.5 4.5l3 3M4 16l1-3.5 8-8 3 3-8 8L4 16z" /></svg>
+                                </button>
+                              )}
+                              {canCreate && (
+                                <button onClick={() => setForm({ mode: "create", row: { ...r, code: "" } })} title="Nhân bản" style={{ ...iconBtn, color: "var(--tk-faint)" }}>
+                                  <svg viewBox="0 0 20 20" width={15} height={15} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M7 7V4.5h8.5V13H13M4.5 7H13v8.5H4.5z" /></svg>
                                 </button>
                               )}
                               {canDelete && (
