@@ -14,7 +14,7 @@ import { todayIso, voucherErrorMessage } from "@/shared/format";
 type Party = { id: string; name: string; tax_code: string | null };
 type Account = { id: string; account_number: string | null; account_name: string; is_group: number; status: string; deleted_at: string | null };
 type LineState = { description: string; account_id: string; quantity: string; unit_price: string; amount: string; tax_rate: string; item_id: string };
-type InvItem = { id: string; code: string | null; name: string; sale_price?: number | null; revenue_account_id?: string | null; vat_rate?: string | null; track_inventory?: number | null };
+type InvItem = { id: string; code: string | null; name: string; sale_price?: number | null; revenue_account_id?: string | null; inventory_account_id?: string | null; last_purchase_price?: number | null; vat_rate?: string | null; track_inventory?: number | null };
 type InvoiceDetail = {
   item: {
     id: string; direction: string; invoice_no: string | null; posting_date: string; status: string;
@@ -84,9 +84,9 @@ export default function InvoiceFormPage() {
     queryKey: ["parties", direction, currentId], enabled: !!currentId, retry: false,
     queryFn: () => api.get<{ items: Party[] }>("/parties", { party_type: isSales ? "customer" : "supplier", status: "active", limit: 500 }),
   });
-  // Bán hàng: danh sách hàng hóa để gắn vào dòng → giá vốn tự động khi ghi sổ (doc 50).
+  // Hàng hóa để gắn vào dòng → tự động kho khi ghi sổ (bán = giá vốn doc 50, mua = nhập kho doc 51).
   const itemsQuery = useQuery({
-    queryKey: ["inv-items-sale", currentId], enabled: !!currentId && isSales, retry: false,
+    queryKey: ["inv-items-all", currentId], enabled: !!currentId, retry: false,
     queryFn: () => api.get<{ items: InvItem[] }>("/inventory/items", { limit: 1000 }),
   });
   const invItems = itemsQuery.data?.items ?? [];
@@ -123,7 +123,8 @@ export default function InvoiceFormPage() {
   }
   const addLine = () => setLines((ls) => [...ls, emptyLine()]);
   const delLine = (i: number) => setLines((ls) => (ls.length > 1 ? ls.filter((_, idx) => idx !== i) : ls));
-  // Chọn hàng hóa cho dòng bán → gán item_id + tự điền diễn giải/TK doanh thu/đơn giá.
+  // Chọn hàng hóa cho dòng → gán item_id + tự điền diễn giải/TK/đơn giá (bán: TK doanh thu
+  // + giá bán; mua: TK kho + giá mua gần nhất).
   function pickItem(i: number, itemId: string) {
     const it = invItems.find((x) => x.id === itemId);
     setLines((ls) => ls.map((l, idx) => {
@@ -131,8 +132,10 @@ export default function InvoiceFormPage() {
       const next = { ...l, item_id: itemId };
       if (it) {
         if (!next.description) next.description = it.name;
-        if (it.revenue_account_id) next.account_id = it.revenue_account_id;
-        if (!next.unit_price && it.sale_price) next.unit_price = String(it.sale_price);
+        const acc = isSales ? it.revenue_account_id : it.inventory_account_id;
+        if (acc) next.account_id = acc;
+        const price = isSales ? it.sale_price : it.last_purchase_price;
+        if (!next.unit_price && price) next.unit_price = String(price);
         if (it.vat_rate) next.tax_rate = it.vat_rate;
         if (next.quantity && next.unit_price) next.amount = String(Math.round(toInt(next.quantity) * toInt(next.unit_price)));
       }
@@ -147,7 +150,7 @@ export default function InvoiceFormPage() {
         account_id: l.account_id, description: l.description || null,
         quantity: l.quantity ? Number(l.quantity) : null, unit_price: l.unit_price ? toInt(l.unit_price) : null,
         amount: toInt(l.amount), tax_rate: rateNum(l.tax_rate),
-        item_id: isSales && l.item_id ? l.item_id : null,
+        item_id: l.item_id || null,
       }));
     return {
       direction, posting_date: postingDate, party_id: partyId,
@@ -258,12 +261,10 @@ export default function InvoiceFormPage() {
                   <tr key={i}>
                     <td style={{ ...cell, textAlign: "center", color: "var(--tk-faint)" }}>{i + 1}</td>
                     <td style={cell}>
-                      {isSales && (
-                        <select value={l.item_id} disabled={readonly} onChange={(e) => pickItem(i, e.target.value)} title="Chọn hàng hóa → giá vốn tự động khi ghi sổ" style={{ ...cellInput, textAlign: "left", cursor: "pointer", marginBottom: 3, color: l.item_id ? "var(--tk-primary)" : "var(--tk-faint)" }}>
-                          <option value="">— Hàng hóa (giá vốn tự động) —</option>
-                          {invItems.map((it) => <option key={it.id} value={it.id}>{it.code ? it.code + " - " : ""}{it.name}</option>)}
-                        </select>
-                      )}
+                      <select value={l.item_id} disabled={readonly} onChange={(e) => pickItem(i, e.target.value)} title={isSales ? "Chọn hàng hóa → giá vốn tự động khi ghi sổ" : "Chọn hàng hóa → nhập kho tự động khi ghi sổ"} style={{ ...cellInput, textAlign: "left", cursor: "pointer", marginBottom: 3, color: l.item_id ? "var(--tk-primary)" : "var(--tk-faint)" }}>
+                        <option value="">— Hàng hóa ({isSales ? "giá vốn" : "nhập kho"} tự động) —</option>
+                        {invItems.map((it) => <option key={it.id} value={it.id}>{it.code ? it.code + " - " : ""}{it.name}</option>)}
+                      </select>
                       <input value={l.description} disabled={readonly} onChange={(e) => setLine(i, { description: e.target.value })} placeholder="Tên hàng hóa / dịch vụ" style={{ ...cellInput, textAlign: "left" }} />
                     </td>
                     <td style={cell}>
@@ -297,7 +298,7 @@ export default function InvoiceFormPage() {
 
         {/* Định khoản gợi ý */}
         <div style={{ marginTop: 10, fontSize: "11.5px", color: "var(--tk-faint)" }}>
-          Định khoản khi ghi sổ: {isSales ? "Nợ 131 / Có 511 · Có 3331 (thuế đầu ra). Dòng gắn hàng hóa còn tự sinh giá vốn Nợ 632 / Có 156 (BQGQ) + trừ kho." : "Nợ TK chi phí-tài sản · Nợ 133 (thuế được khấu trừ) / Có 331"}
+          Định khoản khi ghi sổ: {isSales ? "Nợ 131 / Có 511 · Có 3331 (thuế đầu ra). Dòng gắn hàng hóa còn tự sinh giá vốn Nợ 632 / Có 156 (BQGQ) + trừ kho." : "Nợ TK chi phí-tài sản (dòng gắn hàng hóa = TK kho 15x) · Nợ 133 (thuế được khấu trừ) / Có 331. Dòng gắn hàng hóa tự tăng tồn kho theo giá mua."}
         </div>
 
         {/* Hành động */}

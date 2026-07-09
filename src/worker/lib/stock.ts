@@ -81,6 +81,47 @@ export async function reverseStockCogs(
   ]);
 }
 
+/** NHẬP KHO khi mua hàng (doc 51): tăng tồn theo giá mua. Hóa đơn mua ĐÃ hạch toán
+ *  Nợ 15x/Có 331 (dòng account_id = TK kho) → KHÔNG sinh voucher phụ, chỉ cập nhật tồn
+ *  + stock_move (voucher_id = chứng từ mua) + đơn giá mua gần nhất. */
+export async function receiveStockPurchase(
+  db: D1Database, companyId: string, userId: string, item: CogsItem,
+  warehouseId: string, qty: number, value: number, postingDate: string, voucherId: string | null, partyId: string | null,
+): Promise<{ value: number; qty: number; warehouse_id: string; unit_cost: number; voucher_id: string | null }> {
+  const wh = await getWhStock(db, companyId, item.id, warehouseId);
+  const unitCost = qty > 0 ? Math.round(value / qty) : 0;
+  const now = nowIso();
+  const whQtyAfter = wh.qty_on_hand + qty;
+  const whValueAfter = wh.value_on_hand + value;
+  await db.batch([
+    db.prepare(`INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, warehouse_id, party_type, party_id, description, created_by, created_at)
+       VALUES (?,?,?, 'in', ?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(genId("smv"), companyId, item.id, postingDate, qty, unitCost, value, whQtyAfter, whValueAfter, voucherId, warehouseId, partyId ? "supplier" : null, partyId, `Nhập kho mua hàng: ${item.name}`, userId, now),
+    upsertWhStockStmt(db, companyId, item.id, warehouseId, whQtyAfter, whValueAfter, now, wh.id),
+    db.prepare("UPDATE inventory_items SET qty_on_hand = qty_on_hand + ?, value_on_hand = value_on_hand + ?, last_purchase_price = ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(qty, value, unitCost, now, item.id, companyId),
+  ]);
+  return { value, qty, warehouse_id: warehouseId, unit_cost: unitCost, voucher_id: voucherId };
+}
+
+/** Đảo NHẬP KHO khi hủy hóa đơn mua: giảm tồn qty+value. Chứng từ mua (Nợ15x/Có331)
+ *  đã được cancelVoucher ở luồng hủy hóa đơn nên ở đây KHÔNG đụng GL. */
+export async function reverseStockReceipt(
+  db: D1Database, companyId: string, userId: string,
+  link: { id: string; item_id: string; warehouse_id: string; qty: number; value: number },
+): Promise<void> {
+  const wh = await getWhStock(db, companyId, link.item_id, link.warehouse_id);
+  const now = nowIso();
+  const whQtyAfter = wh.qty_on_hand - link.qty;
+  const whValueAfter = wh.value_on_hand - link.value;
+  const unitCost = link.qty > 0 ? Math.round(link.value / link.qty) : 0;
+  await db.batch([
+    db.prepare(`INSERT INTO stock_moves (id, company_id, item_id, move_type, posting_date, qty, unit_cost, value, qty_after, value_after, voucher_id, warehouse_id, party_type, party_id, description, created_by, created_at)
+       VALUES (?,?,?, 'out', ?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(genId("smv"), companyId, link.item_id, now.slice(0, 10), link.qty, unitCost, link.value, whQtyAfter, whValueAfter, null, link.warehouse_id, null, null, "Xuất kho do hủy hóa đơn mua", userId, now),
+    upsertWhStockStmt(db, companyId, link.item_id, link.warehouse_id, whQtyAfter, whValueAfter, now, wh.id),
+    db.prepare("UPDATE inventory_items SET qty_on_hand = qty_on_hand - ?, value_on_hand = value_on_hand - ?, updated_at = ? WHERE id = ? AND company_id = ?").bind(link.qty, link.value, now, link.item_id, companyId),
+    db.prepare("UPDATE invoice_cogs SET reversed = 1 WHERE id = ?").bind(link.id),
+  ]);
+}
+
 /** Item cho giá vốn (đủ trường TK + tồn) — dùng khi post hóa đơn bán. */
 export async function loadCogsItem(db: D1Database, companyId: string, itemId: string): Promise<(CogsItem & { track_inventory: number | null }) | null> {
   return one<CogsItem & { track_inventory: number | null }>(
