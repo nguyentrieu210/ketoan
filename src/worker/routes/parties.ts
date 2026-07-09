@@ -396,12 +396,19 @@ partyRoutes.delete("/:id", requirePermission(RESOURCE, "delete"), async (c) => {
 // Người phụ thuộc giảm trừ TNCN của nhân viên (child table employee_dependents).
 // GET /:id/dependents · PUT /:id/dependents (thay toàn bộ danh sách).
 // ---------------------------------------------------------------------------
+// Cột người phụ thuộc (0020 + khai sinh/giấy tờ 0021) — dùng chung SELECT + INSERT.
+const DEP_COLS = [
+  "full_name", "relationship", "tax_code", "birth_date", "deduction_from", "deduction_to",
+  "nationality", "document_type", "document_number",
+  "birth_book_no", "birth_country", "birth_province", "birth_district", "birth_ward",
+] as const;
+
 partyRoutes.get("/:id/dependents", requirePermission(RESOURCE, "view"), async (c) => {
   const db = c.env.CUSTOMER_DB;
   const companyId = c.get("companyId");
   const rows = await all(
     db,
-    "SELECT id, full_name, relationship, tax_code, birth_date, deduction_from, deduction_to FROM employee_dependents WHERE company_id = ? AND employee_id = ? ORDER BY created_at ASC",
+    `SELECT id, ${DEP_COLS.join(", ")} FROM employee_dependents WHERE company_id = ? AND employee_id = ? ORDER BY created_at ASC`,
     companyId, c.req.param("id"),
   );
   return ok(c, { items: rows });
@@ -414,6 +421,14 @@ const dependentSchema = z.object({
   birth_date: z.string().trim().max(10).nullable().optional(),
   deduction_from: z.string().trim().max(10).nullable().optional(),
   deduction_to: z.string().trim().max(10).nullable().optional(),
+  nationality: z.string().trim().max(64).nullable().optional(),
+  document_type: z.string().trim().max(32).nullable().optional(),
+  document_number: z.string().trim().max(64).nullable().optional(),
+  birth_book_no: z.string().trim().max(64).nullable().optional(),
+  birth_country: z.string().trim().max(128).nullable().optional(),
+  birth_province: z.string().trim().max(128).nullable().optional(),
+  birth_district: z.string().trim().max(128).nullable().optional(),
+  birth_ward: z.string().trim().max(128).nullable().optional(),
 });
 const dependentsSchema = z.object({ items: z.array(dependentSchema).max(50) });
 
@@ -427,10 +442,12 @@ partyRoutes.put("/:id/dependents", requirePermission(RESOURCE, "update"), async 
   const now = nowIso();
   const stmts = [db.prepare("DELETE FROM employee_dependents WHERE company_id = ? AND employee_id = ?").bind(companyId, employeeId)];
   for (const d of body.items) {
+    const rec = d as Record<string, unknown>;
     stmts.push(
       db.prepare(
-        "INSERT INTO employee_dependents (id, company_id, employee_id, full_name, relationship, tax_code, birth_date, deduction_from, deduction_to, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-      ).bind(genId("dep"), companyId, employeeId, d.full_name, d.relationship ?? null, d.tax_code ?? null, d.birth_date ?? null, d.deduction_from ?? null, d.deduction_to ?? null, now, now),
+        `INSERT INTO employee_dependents (id, company_id, employee_id, ${DEP_COLS.join(", ")}, created_at, updated_at)
+         VALUES (?,?,?,${DEP_COLS.map(() => "?").join(",")},?,?)`,
+      ).bind(genId("dep"), companyId, employeeId, ...DEP_COLS.map((k) => rec[k] ?? null), now, now),
     );
   }
   await db.batch(stmts);

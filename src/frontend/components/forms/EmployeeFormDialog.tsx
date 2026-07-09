@@ -5,6 +5,7 @@ import { api, ApiError } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
 import { SheetContent, SheetTitle, SheetClose } from "@/components/ui/sheet";
 import type { PartyLite } from "@/components/forms/PartyFormDialog";
+import { DependentFormDialog, emptyDependent, type Dependent } from "@/components/forms/DependentFormDialog";
 
 /* ============================================================================
  * Form NHÂN VIÊN — port 1:1 form "Thông tin nhân viên" của MISA AMIS: header
@@ -14,8 +15,6 @@ import type { PartyLite } from "@/components/forms/PartyFormDialog";
  * child table employee_dependents (PUT /parties/:id/dependents).
  * ========================================================================== */
 
-type Dependent = { full_name: string; relationship: string; tax_code: string; birth_date: string; deduction_from: string; deduction_to: string };
-
 const CONTRACT_TYPES = [
   { value: "labor", label: "Hợp đồng lao động" },
   { value: "probation", label: "Thử việc" },
@@ -23,9 +22,6 @@ const CONTRACT_TYPES = [
   { value: "collaborator", label: "Cộng tác viên" },
   { value: "other", label: "Khác" },
 ];
-const RELATIONSHIPS = ["Con", "Vợ", "Chồng", "Cha", "Mẹ", "Khác"];
-
-const emptyDep = (): Dependent => ({ full_name: "", relationship: "Con", tax_code: "", birth_date: "", deduction_from: "", deduction_to: "" });
 const toInt = (s: string) => { const n = Math.round(Number(String(s ?? "").replace(/[^\d]/g, ""))); return Number.isFinite(n) && n > 0 ? n : null; };
 
 type EmpForm = {
@@ -64,6 +60,7 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
   const currentId = useCompanyStore((s) => s.currentId);
   const [f, setF] = useState<EmpForm>(() => initFrom(party));
   const [deps, setDeps] = useState<Dependent[]>([]);
+  const [depForm, setDepForm] = useState<{ index: number | null } | null>(null); // modal người phụ thuộc
   const [tab, setTab] = useState<"contact" | "salary" | "bank" | "dependents">("contact");
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<EmpForm>) => setF((p) => ({ ...p, ...patch }));
@@ -75,10 +72,12 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
   useEffect(() => {
     if (mode === "edit" && party?.id) {
       api.get<{ items: Array<Record<string, string | null>> }>(`/parties/${party.id}/dependents`)
-        .then((r) => setDeps(r.items.map((d) => ({
-          full_name: d.full_name ?? "", relationship: d.relationship ?? "Con", tax_code: d.tax_code ?? "",
-          birth_date: d.birth_date ?? "", deduction_from: d.deduction_from ?? "", deduction_to: d.deduction_to ?? "",
-        })))).catch(() => {});
+        .then((r) => setDeps(r.items.map((d) => {
+          const base = emptyDependent();
+          const out = { ...base };
+          for (const k of Object.keys(base) as (keyof Dependent)[]) out[k] = d[k] ?? base[k];
+          return out;
+        }))).catch(() => {});
     }
   }, [mode, party?.id]);
 
@@ -104,10 +103,13 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
       const res = mode === "edit" && party
         ? await api.put<{ item: PartyLite }>(`/parties/${party.id}`, payload)
         : await api.post<{ item: PartyLite }>("/parties", payload);
-      // Lưu người phụ thuộc (thay toàn bộ).
+      // Lưu người phụ thuộc (thay toàn bộ) — gửi đủ field khai sinh/giấy tờ.
       await api.put(`/parties/${res.item.id}/dependents`, { items: filledDeps.map((d) => ({
-        full_name: d.full_name.trim(), relationship: d.relationship || null, tax_code: d.tax_code.trim() || null,
+        full_name: d.full_name.trim(), relationship: d.relationship || null, tax_code: d.tax_code || null,
         birth_date: d.birth_date || null, deduction_from: d.deduction_from || null, deduction_to: d.deduction_to || null,
+        nationality: d.nationality || null, document_type: d.document_type || null, document_number: d.document_number || null,
+        birth_book_no: d.birth_book_no || null, birth_country: d.birth_country || null,
+        birth_province: d.birth_province || null, birth_district: d.birth_district || null, birth_ward: d.birth_ward || null,
       })) }).catch(() => {});
       toast.success(mode === "edit" ? "Đã cập nhật nhân viên." : "Đã tạo nhân viên.");
       if (addNew) { setF(initFrom(null)); setDeps([]); setTab("contact"); onSaved(res.item, true); }
@@ -204,37 +206,52 @@ export function EmployeeFormDialog({ mode = "create", party, onSaved, onClose }:
         {tab === "dependents" && (
           <div>
             <div style={{ border: "1px solid var(--tk-border)", borderRadius: 8, overflow: "hidden" }}>
-              <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12px" }}>
+              <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12.5px" }}>
                 <thead><tr>
-                  {["Họ tên *", "Quan hệ", "MST", "Ngày sinh", "Giảm trừ từ", "Đến", ""].map((h, i) => (
-                    <th key={i} style={{ padding: "6px 8px", background: "var(--tk-surface2)", borderBottom: "1px solid var(--tk-border)", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap" }}>{h}</th>
+                  {["Họ và tên", "Quan hệ", "MST", "Ngày sinh", "Giảm trừ", ""].map((h, i) => (
+                    <th key={i} style={{ padding: "7px 10px", background: "var(--tk-surface2)", borderBottom: "1px solid var(--tk-border)", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap" }}>{h}</th>
                   ))}
                 </tr></thead>
                 <tbody>
-                  {deps.length === 0 && <tr><td colSpan={7} style={{ padding: 18, textAlign: "center", color: "var(--tk-faint)", fontSize: "12px" }}>Chưa có người phụ thuộc.</td></tr>}
+                  {deps.length === 0 && <tr><td colSpan={6} style={{ padding: 22, textAlign: "center", color: "var(--tk-faint)", fontSize: "12px" }}>Chưa có người phụ thuộc.</td></tr>}
                   {deps.map((d, i) => {
-                    const upd = (patch: Partial<Dependent>) => setDeps((arr) => arr.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-                    const cellI: CSSProperties = { width: "100%", height: 28, border: "1px solid transparent", borderRadius: 5, padding: "0 6px", fontSize: 12, fontFamily: "inherit", background: "transparent", color: "var(--tk-text)", outline: "none" };
-                    const cell: CSSProperties = { padding: "2px 4px", borderBottom: "1px solid var(--tk-border)" };
+                    const td: CSSProperties = { padding: "8px 10px", borderBottom: "1px solid var(--tk-border)" };
+                    const ym = (s: string) => { const [y, m] = (s || "").split("-"); return m ? `${m}/${y}` : "—"; };
                     return (
-                      <tr key={i}>
-                        <td style={cell}><input value={d.full_name} onChange={(e) => upd({ full_name: e.target.value })} style={cellI} /></td>
-                        <td style={cell}><select value={d.relationship} onChange={(e) => upd({ relationship: e.target.value })} style={cellI}>{RELATIONSHIPS.map((r) => <option key={r} value={r}>{r}</option>)}</select></td>
-                        <td style={cell}><input value={d.tax_code} onChange={(e) => upd({ tax_code: e.target.value })} style={{ ...cellI, fontVariantNumeric: "tabular-nums" }} /></td>
-                        <td style={cell}><input type="date" value={d.birth_date} onChange={(e) => upd({ birth_date: e.target.value })} style={cellI} /></td>
-                        <td style={cell}><input type="month" value={d.deduction_from} onChange={(e) => upd({ deduction_from: e.target.value })} style={cellI} /></td>
-                        <td style={cell}><input type="month" value={d.deduction_to} onChange={(e) => upd({ deduction_to: e.target.value })} style={cellI} /></td>
-                        <td style={{ ...cell, textAlign: "center" }}><button type="button" onClick={() => setDeps((arr) => arr.filter((_, j) => j !== i))} style={{ width: 22, height: 22, border: "none", borderRadius: 5, background: "transparent", color: "var(--tk-faint)", cursor: "pointer", fontSize: 14 }}>×</button></td>
+                      <tr key={i} className="tk-hv2" style={{ cursor: "pointer" }} onClick={() => setDepForm({ index: i })}>
+                        <td style={{ ...td, fontWeight: 500 }}>{d.full_name || "(chưa đặt tên)"}</td>
+                        <td style={{ ...td, color: "var(--tk-muted)" }}>{d.relationship || "—"}</td>
+                        <td style={{ ...td, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums" }}>{d.tax_code || "—"}</td>
+                        <td style={{ ...td, color: "var(--tk-muted)" }}>{d.birth_date || "—"}</td>
+                        <td style={{ ...td, color: "var(--tk-muted)", fontVariantNumeric: "tabular-nums" }}>{ym(d.deduction_from)}{d.deduction_to ? ` → ${ym(d.deduction_to)}` : ""}</td>
+                        <td style={{ ...td, textAlign: "center" }} onClick={(e) => e.stopPropagation()}><button type="button" onClick={() => setDeps((arr) => arr.filter((_, j) => j !== i))} style={{ width: 24, height: 24, border: "none", borderRadius: 5, background: "transparent", color: "var(--tk-faint)", cursor: "pointer", fontSize: 15 }}>×</button></td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
             </div>
-            <button type="button" onClick={() => setDeps((arr) => [...arr, emptyDep()])} style={{ marginTop: 8, display: "flex", alignItems: "center", gap: 6, height: 28, padding: "0 11px", border: "1px dashed var(--tk-border2)", borderRadius: 7, background: "transparent", color: "var(--tk-muted)", fontSize: 12, fontWeight: 500, cursor: "pointer", fontFamily: "inherit" }}>+ Thêm người phụ thuộc</button>
+            <button type="button" onClick={() => setDepForm({ index: null })} style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 6, height: 30, padding: "0 12px", border: "1px dashed var(--tk-border2)", borderRadius: 7, background: "transparent", color: "var(--tk-primary)", fontSize: "12.5px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>+ Thêm người phụ thuộc</button>
+            <div style={{ marginTop: 8, fontSize: "11px", color: "var(--tk-faint)" }}>Số người phụ thuộc dùng để giảm trừ gia cảnh khi tính thuế TNCN.</div>
           </div>
         )}
       </div>
+
+      {/* Modal Người phụ thuộc (1:1 MISA) */}
+      {depForm && (
+        <DependentFormDialog
+          initial={depForm.index != null ? deps[depForm.index] : null}
+          onClose={() => setDepForm(null)}
+          onSave={(dep, addNew) => {
+            setDeps((arr) => {
+              if (depForm.index != null) return arr.map((x, j) => (j === depForm.index ? dep : x));
+              return [...arr, dep];
+            });
+            if (addNew && depForm.index == null) { /* modal tự reset, giữ mở để thêm tiếp */ }
+            else setDepForm(null);
+          }}
+        />
+      )}
 
       {/* Footer */}
       <div style={{ display: "flex", gap: 8, padding: "12px 18px", borderTop: "1px solid var(--tk-border)", flex: "none" }}>
