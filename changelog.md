@@ -1,5 +1,23 @@
 # Changelog — Kế Toán
 
+## 0.42.0 — Audit hardening: bảo mật + đúng-sai số liệu (2026-07-09)
+
+Vá 10 phát hiện từ đợt audit toàn diện (thuần code, KHÔNG migration).
+
+### Bảo mật
+- **Cô lập tenant (P0)**: `POST/DELETE /companies/:id/users` thêm guard `userHasCompany` (cả path id lẫn company đích) — chặn admin 1 công ty tự nâng quyền `'*'` hoặc gán chéo sang khách khác.
+- `/api/setup` **bắt buộc** `SETUP_TOKEN` (chưa cấu hình → 403), không còn mở ẩn danh.
+- `bank_accounts`: chỉ Kế toán trưởng / quản trị được thêm-sửa-xóa (segregation of duties).
+- Login chống user-enumeration (verify mật khẩu trước, chỉ lộ trạng thái khóa sau); PBKDF2 100k→210k vòng cho hash mới.
+- `.gitignore` chặn `backup*.sql` (export D1 chứa dữ liệu khách).
+
+### Đúng-sai số liệu
+- **Giá vốn bán hàng**: pre-check tồn cộng dồn theo (item, kho) trước khi ghi doanh thu — hết cảnh nhiều dòng cùng mặt hàng làm thiếu giá vốn, lãi gộp ảo.
+- **Kiểm kê kho**: guard làm tròn khi đếm về 0 + clamp — không còn tồn "qty=0 nhưng value≠0", không đẩy TK 156 âm.
+- **Thuế TNDN**: loại chứng từ kết chuyển 911 khỏi phép tính lãi — sau khóa kỳ không còn ra lãi=0/thuế=0 sai.
+- **Bảng CĐKT**: cộng lãi/lỗ trong kỳ chưa kết chuyển vào vốn chủ → cờ `balanced` đúng ở mọi thời điểm.
+- Cảnh báo khi bật khóa sổ tự động với offset nhỏ.
+
 ## 0.2.0 — Accounting Core spec-complete (2026-07-08)
 
 Hoàn thiện toàn bộ **spec lõi** (docs/design 42–45, bám MISA) trước khi deploy.

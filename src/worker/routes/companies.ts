@@ -303,6 +303,13 @@ companyRoutes.post("/:id/users", requirePermission(RESOURCE, "update"), async (c
   const body = await parseBody(c, assignSchema);
   const companyId = body.company_id ?? id;
 
+  // Cô lập tenant: actor phải có phạm vi trên CẢ công ty đường dẫn `id` LẪN công ty đích
+  // được gán (`companyId`). userHasCompany khớp company cụ thể HOẶC '*' → admin phạm vi 1
+  // công ty KHÔNG thể tự nâng mình lên '*' hay gán chéo sang công ty khác (chống leo thang).
+  if (!(await userHasCompany(pdb, user.id, id)) || !(await userHasCompany(pdb, user.id, companyId))) {
+    throw new ApiError("COMPANY_FORBIDDEN", 403);
+  }
+
   const dup = await one<{ id: string }>(
     pdb, "SELECT id FROM user_companies WHERE user_id = ? AND company_id = ?", body.user_id, companyId,
   );
@@ -324,6 +331,8 @@ companyRoutes.delete("/:id/users/:userId", requirePermission(RESOURCE, "update")
   const user = c.get("user");
   const id = c.req.param("id");
   const userId = c.req.param("userId");
+  // Cô lập tenant: chỉ gỡ user khỏi công ty mà actor có phạm vi (chống DoS/khóa khách khác).
+  if (!(await userHasCompany(pdb, user.id, id))) throw new ApiError("COMPANY_FORBIDDEN", 403);
   await run(pdb, "DELETE FROM user_companies WHERE user_id = ? AND company_id = ?", userId, id);
   await writeAudit(pdb, {
     action: "company.unassign_user", actor_user_id: user.id, target_type: "Company",

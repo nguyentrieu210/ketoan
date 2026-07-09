@@ -88,9 +88,13 @@ async function buildCalendarStmts(
 }
 
 setupRoutes.post("/", async (c) => {
-  // Guard bootstrap: prod set SETUP_TOKEN → bắt buộc header X-Setup-Token khớp (tránh /setup mở anon).
+  // Guard bootstrap: BẮT BUỘC SETUP_TOKEN. Không cấu hình (kể cả prod quên set) → chặn luôn,
+  // KHÔNG để /setup mở ẩn danh (endpoint này ghi dữ liệu: tạo/bổ sung niên độ-kỳ mọi công ty).
   const required = c.env.SETUP_TOKEN;
-  if (required && c.req.header("x-setup-token") !== required) {
+  if (!required) {
+    throw new ApiError("FORBIDDEN", 403, "Chưa cấu hình SETUP_TOKEN — /setup bị khóa (đặt secret trước khi khởi tạo).");
+  }
+  if (c.req.header("x-setup-token") !== required) {
     throw new ApiError("FORBIDDEN", 403, "Thiếu hoặc sai X-Setup-Token.");
   }
   const pdb = c.env.PLATFORM_DB;

@@ -154,6 +154,11 @@ reportRoutes.get("/bctc/balance-sheet", requirePermission(RESOURCE, "view"), asy
   const assetsRaw = await balancesByPrefixes(db, companyId, ["1", "2"], { to });
   const liabRaw = await balancesByPrefixes(db, companyId, ["3"], { to });
   const equityRaw = await balancesByPrefixes(db, companyId, ["4"], { to });
+  // Lãi/lỗ TRONG KỲ chưa kết chuyển (5-8 → 911 → 421): trước bút toán kết chuyển cuối kỳ,
+  // phần lãi/lỗ nằm ở loại 5-8 (ngoài 1-4) nên Tài sản ≠ Nguồn vốn dù sổ HOÀN TOÀN đúng.
+  // Cộng kết quả này vào Vốn chủ (giống MISA gộp vào 421) để CĐKT cân ở mọi thời điểm.
+  const pnlRaw = await balancesByPrefixes(db, companyId, ["5", "6", "7", "8"], { to });
+  const currentResult = -pnlRaw.reduce((s, r) => s + r.net, 0); // -(Σ net Nợ) = lãi(+)/lỗ(−)
 
   const assetRows = assetsRaw
     .map((r) => ({ account_id: r.account_id, account_number: r.account_number, account_name: r.account_name, amount: r.net }))
@@ -164,6 +169,14 @@ reportRoutes.get("/bctc/balance-sheet", requirePermission(RESOURCE, "view"), asy
   const equityRows = equityRaw
     .map((r) => ({ account_id: r.account_id, account_number: r.account_number, account_name: r.account_name, amount: -r.net }))
     .filter((r) => r.amount !== 0);
+  if (currentResult !== 0) {
+    equityRows.push({
+      account_id: "__pnl_current__",
+      account_number: null,
+      account_name: "Lợi nhuận chưa phân phối trong kỳ (chưa kết chuyển)",
+      amount: currentResult,
+    });
+  }
 
   const totalAssets = assetRows.reduce((s, r) => s + r.amount, 0);
   const totalLiabilities = liabRows.reduce((s, r) => s + r.amount, 0);

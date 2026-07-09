@@ -2,7 +2,9 @@
  * Băm mật khẩu bằng PBKDF2-SHA256 qua Web Crypto (có sẵn trong Workers).
  * Định dạng lưu: `pbkdf2$<iter>$<saltB64>$<hashB64>`.
  */
-const ITER = 100_000;
+// Số vòng PBKDF2-SHA256 cho hash MỚI (nâng theo khuyến nghị OWASP). Hash cũ vẫn verify được vì
+// verifyPassword đọc số vòng từ chuỗi đã lưu (`pbkdf2$<iter>$...`).
+const ITER = 210_000;
 const KEYLEN = 32;
 
 function b64(buf: Uint8Array): string {

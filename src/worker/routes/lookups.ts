@@ -137,4 +137,7 @@ export const bankAccountRoutes = createLookupRoutes({
     { key: "province", create: z.string().trim().max(128).nullable().optional() },
   ],
   extraFilters: [{ key: "bank_id", zod: z.string() }],
+  // Tài khoản ngân hàng = dữ liệu tiền/thu chi nhạy cảm: chỉ Kế toán trưởng / quản trị được
+  // thêm-sửa-xóa (segregation of duties). Kế toán viên nhập liệu vẫn XEM được.
+  writeRoles: ["chief_accountant", "tenant_admin"],
 });

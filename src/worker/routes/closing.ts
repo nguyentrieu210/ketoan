@@ -236,10 +236,16 @@ closingRoutes.patch("/auto", requirePermission(RESOURCE, "update"), async (c) =>
     action: "books.auto_config", actor_user_id: user.id, target_type: "BooksClosing",
     target_id: companyId, company_id: companyId, before, after, ip: ipOf(c),
   });
+  // Cảnh báo cấu hình: offset nhỏ (0-2 ngày) → cron khóa tới sát hôm nay mỗi ngày, có thể
+  // chặn ghi/hủy chứng từ đang nhập dở (BOOKS_CLOSED). Không chặn, chỉ nhắc.
+  const warning = after?.auto_close_enabled && (after?.auto_close_offset_days ?? 0) < 3
+    ? "Offset nhỏ: khóa sổ tự động tới sát ngày hiện tại có thể chặn ghi chứng từ đang nhập dở. Cân nhắc đặt đệm ≥ 5 ngày."
+    : undefined;
   return ok(c, {
     company_id: companyId,
     auto_close_enabled: !!after?.auto_close_enabled,
     auto_close_offset_days: after?.auto_close_offset_days ?? 0,
+    warning,
   });
 });
 

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { z, type ZodTypeAny } from "zod";
 import type { AppEnv } from "../types";
 import { ok } from "./respond";
@@ -8,7 +8,7 @@ import { genId } from "./id";
 import { nowIso } from "./time";
 import { parseBody, parseQuery } from "./validate";
 import { authMiddleware } from "../middleware/auth";
-import { requirePermission } from "../middleware/permission";
+import { requirePermission, requireRole } from "../middleware/permission";
 import { resolveCompany } from "../middleware/company";
 
 /* ============================================================================
@@ -31,6 +31,9 @@ export function createLookupRoutes(opts: {
   idPrefix: string;
   extra?: ExtraField[];
   extraFilters?: ExtraFilter[];
+  /** Role bắt buộc để GHI (create/update/delete) — segregation of duties cho danh mục nhạy cảm
+   *  (vd bank_accounts). View vẫn theo quyền Voucher.view. Rỗng = chỉ cần quyền như thường. */
+  writeRoles?: string[];
 }) {
   const extra = opts.extra ?? [];
   const extraFilters = opts.extraFilters ?? [];
@@ -40,6 +43,12 @@ export function createLookupRoutes(opts: {
   const r = new Hono<AppEnv>();
   r.use("*", authMiddleware);
   r.use("*", resolveCompany);
+
+  // Cổng ghi bổ sung (role-gate) — chỉ áp cho POST/PUT/DELETE. No-op nếu không cấu hình writeRoles.
+  const writeGate: MiddlewareHandler<AppEnv> =
+    opts.writeRoles && opts.writeRoles.length
+      ? requireRole(...opts.writeRoles)
+      : async (_c, next) => { await next(); };
 
   const listShape: Record<string, ZodTypeAny> = {
     company_id: z.string().optional(),
@@ -97,7 +106,7 @@ export function createLookupRoutes(opts: {
   for (const f of extra) baseUpdate[f.key] = f.update ?? f.create.optional();
   const updateSchema = z.object(baseUpdate).refine((v) => Object.keys(v).length > 0, { message: "Không có trường nào để cập nhật." });
 
-  r.post("/", requirePermission(RESOURCE, "create"), async (c) => {
+  r.post("/", requirePermission(RESOURCE, "create"), writeGate, async (c) => {
     const db = c.env.CUSTOMER_DB;
     const companyId = c.get("companyId");
     const body = (await parseBody(c, createSchema)) as Record<string, unknown>;
@@ -115,7 +124,7 @@ export function createLookupRoutes(opts: {
     return ok(c, { item: created }, 201);
   });
 
-  r.put("/:id", requirePermission(RESOURCE, "update"), async (c) => {
+  r.put("/:id", requirePermission(RESOURCE, "update"), writeGate, async (c) => {
     const db = c.env.CUSTOMER_DB;
     const companyId = c.get("companyId");
     const id = c.req.param("id");
@@ -144,7 +153,7 @@ export function createLookupRoutes(opts: {
     return ok(c, { item: after });
   });
 
-  r.delete("/:id", requirePermission(RESOURCE, "delete"), async (c) => {
+  r.delete("/:id", requirePermission(RESOURCE, "delete"), writeGate, async (c) => {
     const db = c.env.CUSTOMER_DB;
     const companyId = c.get("companyId");
     const id = c.req.param("id");

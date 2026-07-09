@@ -608,8 +608,18 @@ inventoryRoutes.post("/stocktake", requirePermission(RESOURCE, "post"), async (c
     // Đơn giá điều chỉnh = BQGQ kho (nếu có tồn), else BQGQ tổng item, else 0.
     const unitCost = wh.qty_on_hand > EPS ? Math.round(wh.value_on_hand / wh.qty_on_hand)
       : item.qty_on_hand > EPS ? Math.round(item.value_on_hand / item.qty_on_hand) : 0;
-    const value = Math.round(Math.abs(diff) * unitCost);
     const isSurplus = diff > 0;
+    // Thiếu (xuất bớt): nếu đếm về 0 → xuất ĐÚNG giá trị tồn còn lại (như /issue issueAll) để
+    // tránh làm tròn để lại "qty=0 nhưng value≠0"; luôn CLAMP value ≤ giá trị tồn hiện có để
+    // không đẩy TK 156 / value_on_hand xuống ÂM. Thừa (nhập thêm) thì tính theo đơn giá thường.
+    let value: number;
+    if (isSurplus) {
+      value = Math.round(Math.abs(diff) * unitCost);
+    } else {
+      const countToZero = line.counted_qty <= EPS; // whQtyAfter == 0
+      const raw = Math.round(Math.abs(diff) * unitCost);
+      value = countToZero ? Math.max(0, wh.value_on_hand) : Math.min(raw, Math.max(0, wh.value_on_hand));
+    }
 
     // GL (chỉ khi value > 0 & có TK đối ứng).
     let voucher: { id: string } | null = null;

@@ -11,7 +11,7 @@ import { parseQuery, parseBody } from "../lib/validate";
 import { authMiddleware } from "../middleware/auth";
 import { requirePermission } from "../middleware/permission";
 import { resolveCompany } from "../middleware/company";
-import { pickTarget } from "../lib/ledger";
+import { pickTarget, TOUCHES_911_SUBQUERY } from "../lib/ledger";
 import { postVoucher, assertAccountsPostable } from "../lib/posting";
 
 const RESOURCE = "Voucher";
@@ -226,15 +226,18 @@ async function postSimpleJV(db: D1Database, companyId: string, userId: string, p
   catch (e) { await db.prepare("DELETE FROM accounting_vouchers WHERE id = ? AND company_id = ? AND status = 'draft'").bind(voucherId, companyId).run(); throw e; }
 }
 
-/** Tổng phát sinh Nợ/Có của các TK theo tiền tố account_number trong [from,to]. */
+/** Tổng phát sinh Nợ/Có của các TK theo tiền tố account_number trong [from,to].
+ *  LOẠI chứng từ chạm 911 (như KQKD/ledger) — nếu không, sau khi kết chuyển cuối kỳ
+ *  (Nợ 511/Có 911...) thì doanh thu/chi phí net về 0 → lãi = 0 → thuế TNDN = 0 (sai). */
 async function turnoverTotals(db: D1Database, companyId: string, prefixes: string[], from: string, to: string): Promise<{ debit: number; credit: number }> {
   const likes = prefixes.map(() => "a.account_number LIKE ?").join(" OR ");
   const r = await one<{ debit: number; credit: number }>(
     db,
     `SELECT COALESCE(SUM(g.debit),0) AS debit, COALESCE(SUM(g.credit),0) AS credit
        FROM general_ledger_entries g JOIN accounts a ON a.id = g.account_id
-      WHERE g.company_id = ? AND g.posting_date >= ? AND g.posting_date <= ? AND (${likes})`,
-    companyId, from, to, ...prefixes.map((p) => `${p}%`),
+      WHERE g.company_id = ? AND g.posting_date >= ? AND g.posting_date <= ? AND (${likes})
+        AND g.voucher_id NOT IN (${TOUCHES_911_SUBQUERY})`,
+    companyId, from, to, ...prefixes.map((p) => `${p}%`), companyId,
   );
   return { debit: r?.debit ?? 0, credit: r?.credit ?? 0 };
 }

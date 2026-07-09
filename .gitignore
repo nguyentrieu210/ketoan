@@ -22,6 +22,11 @@ dist/
 **/.dev.vars
 *.local
 
+# backup / export D1 — chứa DỮ LIỆU KẾ TOÁN KHÁCH THẬT, TUYỆT ĐỐI không commit
+backup*.sql
+*-backup.sql
+/*.sql
+
 # test / coverage
 coverage/
 

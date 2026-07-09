@@ -56,11 +56,12 @@ authRoutes.post("/login", async (c) => {
     "SELECT id, email, full_name, status, password_hash FROM users WHERE email = ? AND deleted_at IS NULL",
     email.toLowerCase().trim(),
   );
-  if (!u) throw new ApiError("INVALID_CREDENTIALS", 401);
+  // Chống user-enumeration: verify mật khẩu TRƯỚC và trả lỗi CHUNG cho cả "không có user" lẫn
+  // "sai mật khẩu"; chỉ tiết lộ trạng thái khóa/vô hiệu SAU khi mật khẩu đã đúng.
+  const valid = u ? await verifyPassword(password, u.password_hash, c.env.PASSWORD_SALT ?? "") : false;
+  if (!u || !valid) throw new ApiError("INVALID_CREDENTIALS", 401);
   if (u.status === "locked") throw new ApiError("ACCOUNT_LOCKED", 403);
   if (u.status !== "active") throw new ApiError("ACCOUNT_INACTIVE", 403);
-  const valid = await verifyPassword(password, u.password_hash, c.env.PASSWORD_SALT ?? "");
-  if (!valid) throw new ApiError("INVALID_CREDENTIALS", 401);
 
   const { token, expiresAt } = await createSession(db, u.id);
   setCookie(c, SESSION_COOKIE, token, cookieOpts(c.req.url));

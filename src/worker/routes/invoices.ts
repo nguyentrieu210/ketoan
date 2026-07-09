@@ -451,8 +451,22 @@ invoiceRoutes.post("/:id/post", requirePermission(RESOURCE, "post"), async (c) =
       const item = await loadCogsItem(db, companyId, il.item_id);
       if (!item || item.track_inventory === 0) continue; // dịch vụ / không theo dõi tồn → bỏ qua
       const warehouseId = await resolveWarehouse(db, companyId, il.warehouse_id);
-      if (direction === "sales") await assertCogsStock(db, companyId, il.item_id, warehouseId, qty);
       stockPlan.push({ item, warehouseId, qty, value: Number(il.amount) });
+    }
+    // Bán: pre-check tồn CỘNG DỒN theo (item, kho). Nhiều dòng cùng item trên 1 hóa đơn
+    // phải được cộng lại — nếu chỉ kiểm từng dòng riêng (mỗi dòng ≤ tồn gốc) thì tổng có thể
+    // vượt tồn, khiến ghi doanh thu xong mới INSUFFICIENT_STOCK ở dòng sau → giá vốn thiếu,
+    // lãi gộp bị thổi phồng. Kiểm tổng TRƯỚC khi ghi sổ để fail sạch (chưa ghi gì).
+    if (direction === "sales") {
+      const need = new Map<string, number>();
+      for (const p of stockPlan) {
+        const k = `${p.item.id} ${p.warehouseId}`;
+        need.set(k, (need.get(k) ?? 0) + p.qty);
+      }
+      for (const [k, totalQty] of need) {
+        const [itemId, warehouseId] = k.split(" ");
+        await assertCogsStock(db, companyId, itemId, warehouseId, totalQty);
+      }
     }
   }
 
