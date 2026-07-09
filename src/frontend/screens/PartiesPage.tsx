@@ -5,8 +5,9 @@ import { toast } from "sonner";
 import { api, ApiError } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
 import { useAuthStore, can } from "@/stores/auth";
-import { PartyFormDialog, type PartyLite } from "@/components/forms/PartyFormDialog";
+import { type PartyLite } from "@/components/forms/PartyFormDialog";
 import { EmployeeFormDialog } from "@/components/forms/EmployeeFormDialog";
+import { CustomerFormDialog } from "@/components/forms/CustomerFormDialog";
 import { Sheet } from "@/components/ui/sheet";
 
 /* ============================================================================
@@ -291,11 +292,12 @@ export default function PartiesPage() {
               onSaved={(_rec, addNew) => { void qc.invalidateQueries({ queryKey: ["parties"] }); if (!addNew) setForm(null); }}
             />
           ) : (
-            <PartyFormDialog
+            <CustomerFormDialog
               mode={form.mode}
               party={form.party}
-              defaultType={form.mode === "create" ? defaultCreateType : undefined}
-              onSaved={() => { setForm(null); void qc.invalidateQueries({ queryKey: ["parties"] }); }}
+              defaultType={(form.mode === "create" ? defaultCreateType : (form.party?.party_type === "supplier" ? "supplier" : "customer")) as "customer" | "supplier"}
+              onClose={() => setForm(null)}
+              onSaved={(_rec, addNew) => { void qc.invalidateQueries({ queryKey: ["parties"] }); if (!addNew) setForm(null); }}
             />
           )
         )}

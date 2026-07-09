@@ -58,6 +58,10 @@ const EXTRA_COLS = [
   "passport_number", "landline", "base_salary", "salary_coefficient", "insurance_salary",
   "allowance", "personal_tax_code", "dependents_count", "contract_type", "salary_account_id",
   "bank_id", "bank_branch", "is_customer", "is_supplier",
+  // Đào sâu Khách hàng/NCC 1:1 MISA (0027)
+  "budget_unit_code", "legal_rep", "parent_party_id", "contact_title", "contact_email",
+  "contact_phone", "note", "ext_label_1", "ext_value_1", "ext_label_2", "ext_value_2",
+  "ext_label_3", "ext_value_3", "ext_label_4", "ext_value_4", "ext_label_5", "ext_value_5",
 ] as const;
 
 const SELECT_COLS =
@@ -204,6 +208,24 @@ const extraShape = {
   bank_branch: z.string().trim().max(255).nullable().optional(),
   is_customer: z.coerce.number().int().min(0).max(1).nullable().optional(),
   is_supplier: z.coerce.number().int().min(0).max(1).nullable().optional(),
+  // Đào sâu Khách hàng/NCC 1:1 MISA (0027)
+  budget_unit_code: z.string().trim().max(64).nullable().optional(),
+  legal_rep: z.string().trim().max(255).nullable().optional(),
+  parent_party_id: z.string().trim().max(64).nullable().optional(),
+  contact_title: z.string().trim().max(32).nullable().optional(),
+  contact_email: z.string().trim().max(255).nullable().optional(),
+  contact_phone: z.string().trim().max(64).nullable().optional(),
+  note: z.string().trim().max(2000).nullable().optional(),
+  ext_label_1: z.string().trim().max(64).nullable().optional(),
+  ext_value_1: z.string().trim().max(255).nullable().optional(),
+  ext_label_2: z.string().trim().max(64).nullable().optional(),
+  ext_value_2: z.string().trim().max(255).nullable().optional(),
+  ext_label_3: z.string().trim().max(64).nullable().optional(),
+  ext_value_3: z.string().trim().max(255).nullable().optional(),
+  ext_label_4: z.string().trim().max(64).nullable().optional(),
+  ext_value_4: z.string().trim().max(255).nullable().optional(),
+  ext_label_5: z.string().trim().max(64).nullable().optional(),
+  ext_value_5: z.string().trim().max(255).nullable().optional(),
 };
 
 const createSchema = z.object({
@@ -504,6 +526,56 @@ partyRoutes.put("/:id/bank-accounts", requirePermission(RESOURCE, "update"), asy
     db.prepare("UPDATE parties SET bank_account = ?, bank_id = ?, bank_branch = ?, updated_at = ? WHERE id = ? AND company_id = ?")
       .bind(first?.account_number ?? null, first?.bank_id ?? null, first?.branch ?? null, now, employeeId, companyId),
   );
+  await db.batch(stmts);
+  return ok(c, { count: body.items.length });
+});
+
+// ---------------------------------------------------------------------------
+// Địa chỉ giao hàng của KH/NCC (child table party_shipping_addresses) — LƯỚI
+// NHIỀU DÒNG 1:1 MISA tab "Địa chỉ khác". GET · PUT (thay toàn bộ). (0027)
+// ---------------------------------------------------------------------------
+const SHIP_COLS = ["recipient", "phone", "address", "province", "district", "ward", "is_default"] as const;
+
+partyRoutes.get("/:id/shipping-addresses", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const rows = await all(
+    db,
+    `SELECT id, ${SHIP_COLS.join(", ")} FROM party_shipping_addresses WHERE company_id = ? AND party_id = ? ORDER BY created_at ASC`,
+    companyId, c.req.param("id"),
+  );
+  return ok(c, { items: rows });
+});
+
+const shippingAddressSchema = z.object({
+  recipient: z.string().trim().max(255).nullable().optional(),
+  phone: z.string().trim().max(64).nullable().optional(),
+  address: z.string().trim().max(500).nullable().optional(),
+  province: z.string().trim().max(128).nullable().optional(),
+  district: z.string().trim().max(128).nullable().optional(),
+  ward: z.string().trim().max(128).nullable().optional(),
+  is_default: z.coerce.number().int().min(0).max(1).nullable().optional(),
+});
+const shippingAddressesSchema = z.object({ items: z.array(shippingAddressSchema).max(50) });
+
+partyRoutes.put("/:id/shipping-addresses", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const partyId = c.req.param("id");
+  const p = await one<{ id: string }>(db, "SELECT id FROM parties WHERE id = ? AND company_id = ? AND deleted_at IS NULL", partyId, companyId);
+  if (!p) throw new ApiError("PARTY_NOT_FOUND", 404);
+  const body = await parseBody(c, shippingAddressesSchema);
+  const now = nowIso();
+  const stmts = [db.prepare("DELETE FROM party_shipping_addresses WHERE company_id = ? AND party_id = ?").bind(companyId, partyId)];
+  for (const s of body.items) {
+    const rec = s as Record<string, unknown>;
+    stmts.push(
+      db.prepare(
+        `INSERT INTO party_shipping_addresses (id, company_id, party_id, ${SHIP_COLS.join(", ")}, created_at, updated_at)
+         VALUES (?,?,?,${SHIP_COLS.map(() => "?").join(",")},?,?)`,
+      ).bind(genId("pship"), companyId, partyId, ...SHIP_COLS.map((k) => rec[k] ?? null), now, now),
+    );
+  }
   await db.batch(stmts);
   return ok(c, { count: body.items.length });
 });
