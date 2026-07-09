@@ -19,7 +19,7 @@ type SeqItem = { voucher_type: string; label: string; prefix: string; next_no: n
 const HUB_GROUPS: Array<{ name: string; items: string[] }> = [
   { name: "Đối tượng", items: ["Khách hàng", "Nhà cung cấp", "Nhân viên", "Nhóm khách hàng", "Nhóm nhà cung cấp"] },
   { name: "Vật tư, hàng hóa", items: ["Hàng hóa, dịch vụ", "Nhóm vật tư hàng hóa", "Kho", "Đơn vị tính"] },
-  { name: "Tài khoản", items: ["Hệ thống tài khoản"] },
+  { name: "Tài khoản", items: ["Hệ thống tài khoản", "Tài khoản ngầm định", "Tài khoản kết chuyển"] },
   { name: "Chi phí", items: ["Khoản mục chi phí", "Đối tượng tập hợp chi phí", "Công trình, dự án", "Loại công trình"] },
   { name: "Ngân hàng", items: ["Ngân hàng", "Tài khoản ngân hàng"] },
   { name: "Cơ cấu tổ chức", items: ["Phòng ban"] },
@@ -30,6 +30,8 @@ const HUB_GROUPS: Array<{ name: string; items: string[] }> = [
 // Danh mục có màn hình thật trong KeToan (điều hướng + đếm thật). Đủ 24/24.
 const ROUTED: Record<string, string> = {
   "Hệ thống tài khoản": "/danh-muc/tai-khoan",
+  "Tài khoản ngầm định": "/danh-muc/tai-khoan-ngam-dinh",
+  "Tài khoản kết chuyển": "/danh-muc/tai-khoan-ket-chuyen",
   "Khách hàng": "/danh-muc/doi-tuong?type=customer",
   "Nhà cung cấp": "/danh-muc/doi-tuong?type=supplier",
   "Nhân viên": "/danh-muc/doi-tuong?type=employee",

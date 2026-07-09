@@ -36,6 +36,7 @@ import {
   cashflowCategoryRoutes, contractRoutes,
   unitRoutes, expenseItemRoutes, currencyRoutes, bankAccountRoutes,
 } from "./routes/lookups";
+import { defaultAccountRoutes, transferRuleRoutes } from "./routes/config-accounts";
 
 const app = new Hono<AppEnv>();
 
@@ -101,6 +102,8 @@ app.route("/api/units", unitRoutes);
 app.route("/api/expense-items", expenseItemRoutes);
 app.route("/api/currencies", currencyRoutes);
 app.route("/api/bank-accounts", bankAccountRoutes);
+app.route("/api/default-accounts", defaultAccountRoutes);
+app.route("/api/transfer-rules", transferRuleRoutes);
 app.route("/api/reports", reportRoutes);
 app.route("/api/financial-statements", financialStatementsRoutes);
 app.route("/api/dashboard", dashboardRoutes);

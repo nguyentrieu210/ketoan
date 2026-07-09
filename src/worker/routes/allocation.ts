@@ -13,6 +13,7 @@ import { requirePermission } from "../middleware/permission";
 import { resolveCompany } from "../middleware/company";
 import { pickTarget, turnoverByPrefixes, type TargetAccount } from "../lib/ledger";
 import { postVoucher, VOUCHER_COLS, type VoucherRow } from "../lib/posting";
+import { resolveTransferConfig } from "./config-accounts";
 
 const RESOURCE_VIEW = "GeneralLedger";
 const RESOURCE_VOUCHER = "Voucher";
@@ -70,12 +71,17 @@ async function computeAllocation(
   acc4212: TargetAccount;
   summary: { total_income: number; total_expense: number; profit: number };
 }> {
-  const acc911 = await pickTarget(db, companyId, ["911"]);
-  const acc4212 = await pickTarget(db, companyId, ["4212", "421"]);
+  // Cấu hình kết chuyển (danh mục transfer_rules, doc 48 §4C.1) nếu có & hợp lệ;
+  // KHÔNG cấu hình → fallback về mặc định hardcode (giữ nguyên hành vi cũ).
+  const cfg = await resolveTransferConfig(db, companyId);
+  const acc911 = cfg?.acc911 ?? (await pickTarget(db, companyId, ["911"]));
+  const acc4212 = cfg?.acc4212 ?? (await pickTarget(db, companyId, ["4212", "421"]));
   if (!acc911 || !acc4212) throw new ApiError("TARGET_ACCOUNT_NOT_FOUND", 422);
+  const incomePrefixes = cfg?.incomePrefixes ?? ["5", "7"];
+  const expensePrefixes = cfg?.expensePrefixes ?? ["6", "8"];
 
-  const incomeRows = await turnoverByPrefixes(db, companyId, ["5", "7"], from, to, "credit_minus_debit");
-  const expenseRows = await turnoverByPrefixes(db, companyId, ["6", "8"], from, to, "debit_minus_credit");
+  const incomeRows = await turnoverByPrefixes(db, companyId, incomePrefixes, from, to, "credit_minus_debit");
+  const expenseRows = await turnoverByPrefixes(db, companyId, expensePrefixes, from, to, "debit_minus_credit");
 
   const lines: TransferLine[] = [];
   const push = (

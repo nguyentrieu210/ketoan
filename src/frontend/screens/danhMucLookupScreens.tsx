@@ -122,6 +122,52 @@ export const ExpenseItemsPage = () => (
   />
 );
 
+/* ---- Cấu hình định khoản (doc 48 §4C.1) ---- */
+
+const accountLink = (params: Record<string, unknown>, startPrefix?: string) => ({
+  api: "/accounts", params: { limit: 1000, ...params },
+  optionLabel: (o: Record<string, unknown>) => `${o.account_number ?? ""} - ${o.account_name ?? ""}`,
+  filter: (o: Record<string, unknown>) =>
+    Number(o.is_group) === 0 && !o.deleted_at && (!startPrefix || String(o.account_number ?? "").startsWith(startPrefix)),
+});
+
+const VOUCHER_TYPE_OPTIONS = [
+  { value: "RV", label: "RV - Thu tiền mặt" }, { value: "PV", label: "PV - Chi tiền mặt" },
+  { value: "BR", label: "BR - Thu tiền gửi" }, { value: "BP", label: "BP - Chi tiền gửi" },
+  { value: "SA", label: "SA - Bán hàng" }, { value: "PU", label: "PU - Mua hàng" },
+  { value: "IN", label: "IN - Nhập kho" }, { value: "OUT", label: "OUT - Xuất kho" },
+  { value: "JV", label: "JV - Chứng từ nghiệp vụ khác" },
+];
+
+export const DefaultAccountsPage = () => (
+  <SimpleLookupPage
+    title="Tài khoản ngầm định" crumb="Tài khoản ngầm định" apiPath="/default-accounts" queryKey="default-accounts"
+    fields={[
+      { key: "voucher_type", label: "Loại chứng từ", kind: "select", options: VOUCHER_TYPE_OPTIONS },
+      { key: "debit_account_id", label: "Tài khoản Nợ", kind: "link", link: accountLink({}) },
+      { key: "credit_account_id", label: "Tài khoản Có", kind: "link", link: accountLink({}) },
+    ]}
+    emptyHint="Gợi ý TK Nợ/Có ngầm định theo loại chứng từ (để pre-fill khi lập). Bấm Thêm hoặc nạp bộ mặc định qua API /default-accounts/seed-defaults."
+  />
+);
+
+export const TransferRulesPage = () => (
+  <SimpleLookupPage
+    title="Tài khoản kết chuyển" crumb="Tài khoản kết chuyển" apiPath="/transfer-rules" queryKey="transfer-rules"
+    fields={[
+      { key: "seq", label: "Thứ tự", kind: "number" },
+      { key: "rule_type", label: "Loại kết chuyển", kind: "select", options: [
+        { value: "income", label: "Doanh thu / thu nhập (→ 911)" },
+        { value: "expense", label: "Chi phí (→ 911)" },
+        { value: "result", label: "Lãi lỗ (911 → 4212)" },
+      ] },
+      { key: "source_prefixes", label: "Tiền tố TK nguồn", kind: "text", placeholder: "vd 5,7 hoặc 6,8 hoặc 911" },
+      { key: "target_account_id", label: "Tài khoản đích", kind: "link", link: accountLink({}) },
+    ]}
+    emptyHint="Cấu hình kết chuyển cuối kỳ (5,7→911 · 6,8→911 · 911→4212). Bỏ trống = dùng mặc định. Nạp bộ chuẩn qua API /transfer-rules/seed-defaults."
+  />
+);
+
 export const CurrenciesPage = () => (
   <SimpleLookupPage
     title="Loại tiền" crumb="Loại tiền" apiPath="/currencies" queryKey="currencies" codeLabel="Mã tiền tệ"

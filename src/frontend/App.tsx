@@ -42,6 +42,7 @@ import {
   ProjectTypesPage, BanksPage, DepartmentsPage, FixedAssetCategoriesPage, ToolCategoriesPage,
   PaymentTermsPage, StatisticsCodesPage, CashflowCategoriesPage,
   UnitsPage, ExpenseItemsPage, CurrenciesPage,
+  DefaultAccountsPage, TransferRulesPage,
 } from "@/screens/danhMucLookupScreens";
 
 export default function App() {
@@ -83,6 +84,8 @@ export default function App() {
         <Route path="/danh-muc/khoan-muc-chi-phi" element={<ExpenseItemsPage />} />
         <Route path="/danh-muc/loai-tien" element={<CurrenciesPage />} />
         <Route path="/danh-muc/tai-khoan-ngan-hang" element={<BankAccountsPage />} />
+        <Route path="/danh-muc/tai-khoan-ngam-dinh" element={<DefaultAccountsPage />} />
+        <Route path="/danh-muc/tai-khoan-ket-chuyen" element={<TransferRulesPage />} />
         <Route path="/chung-tu" element={<VouchersPage />} />
         <Route path="/chung-tu/moi" element={<VoucherFormPage />} />
         <Route path="/chung-tu/:id" element={<VoucherFormPage />} />
