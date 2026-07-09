@@ -27,13 +27,38 @@ type PartyRow = {
   email: string | null;
   address: string | null;
   status: string;
+  // Phase 2 (0016): field mở rộng theo MISA — đều nullable.
+  is_organization: number | null;
+  group_id: string | null;
+  salesperson_id: string | null;
+  credit_limit: number | null;
+  payment_days: number | null;
+  payment_term_id: string | null;
+  ar_account_id: string | null;
+  ap_account_id: string | null;
+  foreign_name: string | null;
+  contact_person: string | null;
+  website: string | null;
+  invoice_email: string | null;
+  bank_account: string | null;
+  id_number: string | null;
+  is_internal: number | null;
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
 };
 
+// Cột mở rộng Phase 2 — dùng chung cho SELECT + INSERT + UPDATE.
+const EXTRA_COLS = [
+  "is_organization", "group_id", "salesperson_id", "credit_limit", "payment_days",
+  "payment_term_id", "ar_account_id", "ap_account_id", "foreign_name", "contact_person",
+  "website", "invoice_email", "bank_account", "id_number", "is_internal",
+] as const;
+
 const SELECT_COLS =
-  "id, company_id, party_type, code, name, tax_code, phone, email, address, status, deleted_at, created_at, updated_at";
+  "id, company_id, party_type, code, name, tax_code, phone, email, address, status, " +
+  EXTRA_COLS.join(", ") +
+  ", deleted_at, created_at, updated_at";
 
 function ipOf(c: { req: { header: (k: string) => string | undefined } }): string | null {
   return c.req.header("cf-connecting-ip") ?? null;
@@ -136,6 +161,25 @@ partyRoutes.get("/:id", requirePermission(RESOURCE, "view"), async (c) => {
 // ---------------------------------------------------------------------------
 // POST / — tạo đối tượng. UNIQUE(company_id, party_type, code).
 // ---------------------------------------------------------------------------
+// Phase 2 (0016): fragment field mở rộng — dùng chung create + update, đều optional/nullable.
+const extraShape = {
+  is_organization: z.coerce.number().int().min(0).max(1).nullable().optional(),
+  group_id: z.string().trim().max(64).nullable().optional(),
+  salesperson_id: z.string().trim().max(64).nullable().optional(),
+  credit_limit: z.coerce.number().int().min(0).nullable().optional(),
+  payment_days: z.coerce.number().int().min(0).max(3650).nullable().optional(),
+  payment_term_id: z.string().trim().max(64).nullable().optional(),
+  ar_account_id: z.string().trim().max(64).nullable().optional(),
+  ap_account_id: z.string().trim().max(64).nullable().optional(),
+  foreign_name: z.string().trim().max(255).nullable().optional(),
+  contact_person: z.string().trim().max(255).nullable().optional(),
+  website: z.string().trim().max(255).nullable().optional(),
+  invoice_email: z.string().trim().max(255).nullable().optional(),
+  bank_account: z.string().trim().max(64).nullable().optional(),
+  id_number: z.string().trim().max(64).nullable().optional(),
+  is_internal: z.coerce.number().int().min(0).max(1).nullable().optional(),
+};
+
 const createSchema = z.object({
   party_type: PARTY_TYPE,
   code: z.string().trim().min(1).max(64),
@@ -145,6 +189,7 @@ const createSchema = z.object({
   email: z.string().trim().max(255).nullable().optional(),
   address: z.string().trim().max(500).nullable().optional(),
   status: z.enum(["active", "inactive"]).optional(),
+  ...extraShape,
 });
 
 partyRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
@@ -162,11 +207,13 @@ partyRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
 
   const id = genId("pty");
   const now = nowIso();
+  const bodyRec = body as Record<string, unknown>;
+  const extraVals = EXTRA_COLS.map((k) => bodyRec[k] ?? null);
   await run(
     db,
     `INSERT INTO parties
-       (id, company_id, party_type, code, name, tax_code, phone, email, address, status, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (id, company_id, party_type, code, name, tax_code, phone, email, address, status, ${EXTRA_COLS.join(", ")}, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,${EXTRA_COLS.map(() => "?").join(",")},?,?)`,
     id,
     companyId,
     body.party_type,
@@ -177,6 +224,7 @@ partyRoutes.post("/", requirePermission(RESOURCE, "create"), async (c) => {
     body.email ?? null,
     body.address ?? null,
     body.status ?? "active",
+    ...extraVals,
     now,
     now,
   );
@@ -207,6 +255,7 @@ const updateSchema = z
     email: z.string().trim().max(255).nullable().optional(),
     address: z.string().trim().max(500).nullable().optional(),
     status: z.enum(["active", "inactive"]).optional(),
+    ...extraShape,
   })
   .refine((v) => Object.keys(v).length > 0, { message: "Không có trường nào để cập nhật." });
 
@@ -251,6 +300,10 @@ partyRoutes.put("/:id", requirePermission(RESOURCE, "update"), async (c) => {
   if (body.email !== undefined) put("email", body.email);
   if (body.address !== undefined) put("address", body.address);
   if (body.status !== undefined) put("status", body.status);
+  const bodyRec = body as Record<string, unknown>;
+  for (const k of EXTRA_COLS) {
+    if (bodyRec[k] !== undefined) put(k, bodyRec[k]);
+  }
 
   if (sets.length === 0) return ok(c, { item: before });
 
