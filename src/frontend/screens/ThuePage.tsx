@@ -39,13 +39,28 @@ export default function ThuePage() {
   const init = monthRange();
   const [from, setFrom] = useState(init.from);
   const [to, setTo] = useState(init.to);
-  const [tab, setTab] = useState<"declaration" | "sales" | "purchase">("declaration");
+  const [tab, setTab] = useState<"declaration" | "sales" | "purchase" | "tndn" | "tncn" | "payment">("declaration");
   const [busy, setBusy] = useState(false);
+  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [payTaxAcc, setPayTaxAcc] = useState(""); const [paySrcAcc, setPaySrcAcc] = useState(""); const [payAmt, setPayAmt] = useState(""); const [payDate, setPayDate] = useState(init.to);
 
   const declQuery = useQuery({
     queryKey: ["gtgt-decl", currentId, from, to], enabled: !!currentId,
     queryFn: () => api.get<Decl>("/tax/gtgt/declaration", { from, to }),
   });
+  const tndnQuery = useQuery({
+    queryKey: ["tndn-decl", currentId, year], enabled: !!currentId && tab === "tndn",
+    queryFn: () => api.get<{ year: number; revenue: number; expense: number; accounting_profit: number; tax_rate: number; cit_payable: number }>("/tax/tndn/declaration", { year }),
+  });
+  const tncnQuery = useQuery({
+    queryKey: ["tncn-fin", currentId, year], enabled: !!currentId && tab === "tncn",
+    queryFn: () => api.get<{ year: number; tax_withheld: number; tax_paid: number; tax_payable: number }>("/tax/tncn/finalization", { year }),
+  });
+  const accountsQuery = useQuery({
+    queryKey: ["accounts-flat", currentId], enabled: !!currentId && tab === "payment", retry: false,
+    queryFn: () => api.get<{ items: Array<{ id: string; account_number: string | null; account_name: string; is_group: number; deleted_at: string | null }> }>("/accounts", { limit: 1000 }),
+  });
+  const payAccounts = (accountsQuery.data?.items ?? []).filter((a) => Number(a.is_group) === 0 && !a.deleted_at);
   const salesQuery = useQuery({
     queryKey: ["gtgt-sales", currentId, from, to], enabled: !!currentId && tab === "sales",
     queryFn: () => api.get<ListResp>("/tax/gtgt/sales-list", { from, to }),
@@ -64,10 +79,31 @@ export default function ThuePage() {
     } catch (e) { toast.error(voucherErrorMessage(e, "Không kết chuyển được.")); } finally { setBusy(false); }
   }
 
+  async function provisionCit() {
+    setBusy(true);
+    try {
+      const res = await api.post<{ cit_payable: number; voucher: { voucher_no: string } }>("/tax/tndn/provision", { year: Number(year) });
+      toast.success(`Đã hạch toán thuế TNDN ${fmt(res.cit_payable)} đ (Nợ 8211 / Có 3334).`);
+      void qc.invalidateQueries({ queryKey: ["tndn-decl", currentId] });
+    } catch (e) { toast.error(voucherErrorMessage(e, "Không hạch toán được thuế TNDN.")); } finally { setBusy(false); }
+  }
+  async function payTax() {
+    if (!payTaxAcc || !paySrcAcc) return toast.error("Chọn TK thuế phải nộp và TK tiền.");
+    const amt = Math.round(Number(String(payAmt).replace(/[^\d]/g, "")) || 0);
+    if (amt <= 0) return toast.error("Số tiền nộp > 0.");
+    setBusy(true);
+    try {
+      await api.post("/tax/payment", { tax_account_id: payTaxAcc, source_account_id: paySrcAcc, amount: amt, posting_date: payDate });
+      toast.success(`Đã lập giấy nộp tiền ${fmt(amt)} đ.`); setPayAmt("");
+    } catch (e) { toast.error(voucherErrorMessage(e, "Không lập được giấy nộp tiền.")); } finally { setBusy(false); }
+  }
+
   const decl = declQuery.data;
   const input: React.CSSProperties = { height: 32, border: "1px solid var(--tk-border)", borderRadius: 7, padding: "0 10px", fontSize: "12.5px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none" };
   const th: React.CSSProperties = { padding: "7px 12px", borderBottom: "1px solid var(--tk-border)", background: "var(--tk-surface2)", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap", position: "sticky", top: 0 };
   const td: React.CSSProperties = { padding: "8px 12px", borderBottom: "1px solid var(--tk-border)", fontSize: "12.5px" };
+  const payLb: React.CSSProperties = { fontSize: "11.5px", fontWeight: 600, color: "var(--tk-muted)", display: "block", marginBottom: 4 };
+  const payInp: React.CSSProperties = { height: 34, width: "100%", border: "1px solid var(--tk-border)", borderRadius: 7, padding: "0 10px", fontSize: "13px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none" };
 
   const kpi = (label: string, value: number, cl: string, sub?: string) => (
     <div style={{ background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, padding: "13px 16px", boxShadow: "var(--tk-shadow)" }}>
@@ -132,7 +168,7 @@ export default function ThuePage() {
 
         {/* Tabs */}
         <div style={{ display: "flex", gap: 4, marginTop: 16, borderBottom: "1px solid var(--tk-border)" }}>
-          {[{ k: "declaration", l: "Tờ khai 01/GTGT" }, { k: "sales", l: "Bảng kê bán ra" }, { k: "purchase", l: "Bảng kê mua vào" }].map((t) => (
+          {[{ k: "declaration", l: "Tờ khai 01/GTGT" }, { k: "sales", l: "Bảng kê bán ra" }, { k: "purchase", l: "Bảng kê mua vào" }, { k: "tndn", l: "03/TNDN" }, { k: "tncn", l: "05/QTT-TNCN" }, { k: "payment", l: "Giấy nộp tiền" }].map((t) => (
             <button key={t.k} onClick={() => setTab(t.k as typeof tab)} style={{ height: 36, padding: "0 14px", border: "none", borderBottom: `2px solid ${tab === t.k ? "var(--tk-primary)" : "transparent"}`, background: "transparent", color: tab === t.k ? "var(--tk-primary)" : "var(--tk-muted)", fontSize: "13px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>{t.l}</button>
           ))}
         </div>
@@ -182,6 +218,53 @@ export default function ThuePage() {
 
         {tab === "sales" && listView(salesQuery, "Khách hàng")}
         {tab === "purchase" && listView(purchaseQuery, "Nhà cung cấp")}
+
+        {(tab === "tndn" || tab === "tncn") && (
+          <div style={{ marginTop: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+              <label style={{ fontSize: "12.5px", fontWeight: 600, color: "var(--tk-muted)" }}>Năm quyết toán</label>
+              <input value={year} onChange={(e) => setYear(e.target.value)} style={{ height: 34, width: 100, border: "1px solid var(--tk-border)", borderRadius: 7, padding: "0 10px", fontSize: "13px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none", textAlign: "center" }} />
+            </div>
+            {tab === "tndn" && (
+              <div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 14 }}>
+                  {kpi("Doanh thu, thu nhập", tndnQuery.data?.revenue ?? 0, "var(--tk-text)", "TK 5,7")}
+                  {kpi("Chi phí được trừ", tndnQuery.data?.expense ?? 0, "var(--tk-text)", "TK 6,811")}
+                  {kpi("Lãi/lỗ trước thuế", tndnQuery.data?.accounting_profit ?? 0, (tndnQuery.data?.accounting_profit ?? 0) >= 0 ? "var(--tk-success)" : "var(--tk-danger)", `thuế suất ${((tndnQuery.data?.tax_rate ?? 2000) / 100).toFixed(0)}%`)}
+                  {kpi("Thuế TNDN phải nộp", tndnQuery.data?.cit_payable ?? 0, "var(--tk-danger)", "lãi × thuế suất")}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 16 }}>
+                  <button disabled={busy || !tndnQuery.data?.cit_payable} onClick={() => void provisionCit()} style={{ height: 38, padding: "0 18px", border: "none", borderRadius: 8, background: "var(--tk-primary)", color: "#fff", fontSize: "13px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit", opacity: busy || !tndnQuery.data?.cit_payable ? 0.6 : 1 }}>Hạch toán thuế TNDN (Nợ 8211 / Có 3334)</button>
+                  <span style={{ fontSize: "11.5px", color: "var(--tk-faint)" }}>Quyết toán rút gọn: lãi kế toán trước thuế × 20% (chưa gồm điều chỉnh chênh lệch tạm thời).</span>
+                </div>
+              </div>
+            )}
+            {tab === "tncn" && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
+                {kpi("TNCN đã khấu trừ", tncnQuery.data?.tax_withheld ?? 0, "var(--tk-text)", "phát sinh Có 3335")}
+                {kpi("Đã nộp NSNN", tncnQuery.data?.tax_paid ?? 0, "var(--tk-text)", "phát sinh Nợ 3335")}
+                {kpi("Còn phải nộp", tncnQuery.data?.tax_payable ?? 0, "var(--tk-danger)", "khấu trừ − đã nộp")}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "payment" && (
+          <div style={{ marginTop: 16, maxWidth: 560 }}>
+            <div style={{ background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, padding: 18, boxShadow: "var(--tk-shadow)" }}>
+              <div style={{ fontWeight: 600, fontSize: "14px", marginBottom: 14 }}>Giấy nộp tiền vào ngân sách nhà nước</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                <div style={{ gridColumn: "span 2" }}><label style={payLb}>TK thuế phải nộp (333x) *</label><select value={payTaxAcc} onChange={(e) => setPayTaxAcc(e.target.value)} style={payInp}><option value="">— Chọn —</option>{payAccounts.filter((a) => String(a.account_number ?? "").startsWith("333")).map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
+                <div><label style={payLb}>TK tiền (111/112) *</label><select value={paySrcAcc} onChange={(e) => setPaySrcAcc(e.target.value)} style={payInp}><option value="">— Chọn —</option>{payAccounts.filter((a) => /^11[12]/.test(String(a.account_number ?? ""))).map((a) => <option key={a.id} value={a.id}>{a.account_number} - {a.account_name}</option>)}</select></div>
+                <div><label style={payLb}>Ngày nộp</label><input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} style={payInp} /></div>
+                <div style={{ gridColumn: "span 2" }}><label style={payLb}>Số tiền nộp *</label><input value={payAmt} onChange={(e) => setPayAmt(e.target.value)} style={{ ...payInp, textAlign: "right" }} /></div>
+              </div>
+              <div style={{ marginTop: 14, display: "flex", justifyContent: "flex-end" }}>
+                <button disabled={busy} onClick={() => void payTax()} style={{ height: 38, padding: "0 20px", border: "none", borderRadius: 8, background: "var(--tk-primary)", color: "#fff", fontSize: "13px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit", opacity: busy ? 0.6 : 1 }}>Lập giấy nộp tiền (Nợ 333x / Có tiền)</button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

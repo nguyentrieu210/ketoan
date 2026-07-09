@@ -12,7 +12,7 @@ import { authMiddleware } from "../middleware/auth";
 import { requirePermission } from "../middleware/permission";
 import { resolveCompany } from "../middleware/company";
 import { pickTarget } from "../lib/ledger";
-import { postVoucher } from "../lib/posting";
+import { postVoucher, assertAccountsPostable } from "../lib/posting";
 
 const RESOURCE = "Voucher";
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -204,4 +204,118 @@ taxRoutes.post("/gtgt/settle", requirePermission(RESOURCE, "post"), async (c) =>
     remaining_output_vat: outputVat - offset,
     remaining_input_vat: inputVat - offset,
   });
+});
+
+// ===========================================================================
+// Thuế mở rộng (doc 49 §9): 03/TNDN (quyết toán năm) · 05/QTT-TNCN · Giấy nộp tiền.
+// ===========================================================================
+const money = z.number().int().min(1);
+const yearSchema = z.object({ company_id: z.string().optional(), year: z.coerce.number().int().min(2000).max(2100), rate: z.coerce.number().int().min(0).max(10000).optional() });
+
+/** JV 2 dòng Nợ debit / Có credit = amount, ghi sổ qua engine; lỗi → xóa mồ côi. */
+async function postSimpleJV(db: D1Database, companyId: string, userId: string, postingDate: string, debitAccId: string, creditAccId: string, amount: number, remark: string) {
+  const voucherId = genId("vch");
+  const now = nowIso();
+  await db.batch([
+    db.prepare(`INSERT INTO accounting_vouchers (id, company_id, voucher_type, voucher_no, posting_date, status, total_debit, total_credit, remarks, created_by, created_at, updated_at)
+       VALUES (?,?, 'JV', NULL, ?, 'draft', ?, ?, ?, ?, ?, ?)`).bind(voucherId, companyId, postingDate, amount, amount, remark, userId, now, now),
+    db.prepare(`INSERT INTO accounting_voucher_lines (id, voucher_id, account_id, debit, credit, party_type, party_id, description, line_no) VALUES (?,?,?,?,0,NULL,NULL,?,1)`).bind(genId("vln"), voucherId, debitAccId, amount, remark),
+    db.prepare(`INSERT INTO accounting_voucher_lines (id, voucher_id, account_id, debit, credit, party_type, party_id, description, line_no) VALUES (?,?,?,0,?,NULL,NULL,?,2)`).bind(genId("vln"), voucherId, creditAccId, amount, remark),
+  ]);
+  try { return (await postVoucher(db, companyId, voucherId, userId)).voucher; }
+  catch (e) { await db.prepare("DELETE FROM accounting_vouchers WHERE id = ? AND company_id = ? AND status = 'draft'").bind(voucherId, companyId).run(); throw e; }
+}
+
+/** Tổng phát sinh Nợ/Có của các TK theo tiền tố account_number trong [from,to]. */
+async function turnoverTotals(db: D1Database, companyId: string, prefixes: string[], from: string, to: string): Promise<{ debit: number; credit: number }> {
+  const likes = prefixes.map(() => "a.account_number LIKE ?").join(" OR ");
+  const r = await one<{ debit: number; credit: number }>(
+    db,
+    `SELECT COALESCE(SUM(g.debit),0) AS debit, COALESCE(SUM(g.credit),0) AS credit
+       FROM general_ledger_entries g JOIN accounts a ON a.id = g.account_id
+      WHERE g.company_id = ? AND g.posting_date >= ? AND g.posting_date <= ? AND (${likes})`,
+    companyId, from, to, ...prefixes.map((p) => `${p}%`),
+  );
+  return { debit: r?.debit ?? 0, credit: r?.credit ?? 0 };
+}
+
+// GET /tndn/declaration?year=&rate= — Quyết toán thuế TNDN (03/TNDN, rút gọn).
+// Lãi kế toán trước thuế = thu (5,7 dư Có) − chi (6,811 dư Nợ, KHÔNG gồm 821). CIT = lãi × thuế suất.
+taxRoutes.get("/tndn/declaration", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const q = parseQuery(c, yearSchema);
+  const from = `${q.year}-01-01`, to = `${q.year}-12-31`;
+  const rate = q.rate ?? 2000; // basis points ×100 → 2000 = 20%
+  const inc = await turnoverTotals(db, companyId, ["5", "7"], from, to);
+  const exp = await turnoverTotals(db, companyId, ["6", "811"], from, to);
+  const revenue = inc.credit - inc.debit;        // dư Có
+  const expense = exp.debit - exp.credit;         // dư Nợ (không gồm 821)
+  const profit = revenue - expense;
+  const citPayable = profit > 0 ? Math.round((profit * rate) / 10000) : 0;
+  return ok(c, { year: q.year, revenue, expense, accounting_profit: profit, tax_rate: rate, cit_payable: citPayable });
+});
+
+// POST /tndn/provision — hạch toán chi phí thuế TNDN: Nợ 8211 / Có 3334 = amount (hoặc tự tính năm).
+const provisionSchema = z.object({
+  year: z.coerce.number().int().min(2000).max(2100),
+  amount: z.number().int().min(0).optional(),
+  rate: z.coerce.number().int().min(0).max(10000).optional(),
+  posting_date: z.string().regex(DATE_RE).optional(),
+  cit_account_id: z.string().optional(),
+  payable_account_id: z.string().optional(),
+});
+taxRoutes.post("/tndn/provision", requirePermission(RESOURCE, "post"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const body = await parseBody(c, provisionSchema);
+  const from = `${body.year}-01-01`, to = `${body.year}-12-31`;
+  let amount = body.amount;
+  if (amount == null) {
+    const rate = body.rate ?? 2000;
+    const inc = await turnoverTotals(db, companyId, ["5", "7"], from, to);
+    const exp = await turnoverTotals(db, companyId, ["6", "811"], from, to);
+    const profit = (inc.credit - inc.debit) - (exp.debit - exp.credit);
+    amount = profit > 0 ? Math.round((profit * rate) / 10000) : 0;
+  }
+  if (amount <= 0) throw new ApiError("NOTHING_TO_PROVISION", 422, "Không có số thuế TNDN phải nộp (lãi ≤ 0).");
+  const citAcc = body.cit_account_id ? { id: body.cit_account_id } : await pickTarget(db, companyId, ["8211", "821"]);
+  const payAcc = body.payable_account_id ? { id: body.payable_account_id } : await pickTarget(db, companyId, ["3334", "333"]);
+  if (!citAcc || !payAcc) throw new ApiError("TAX_ACCOUNT_NOT_FOUND", 422, "Thiếu TK 8211 (chi phí thuế TNDN) hoặc 3334 (thuế TNDN phải nộp).");
+  await assertAccountsPostable(db, companyId, [citAcc.id, payAcc.id]);
+  const voucher = await postSimpleJV(db, companyId, user.id, body.posting_date ?? to, citAcc.id, payAcc.id, amount, `Chi phí thuế TNDN năm ${body.year}`);
+  await writeAudit(c.env.PLATFORM_DB, { action: "tax.tndn.provision", actor_user_id: user.id, target_type: "Voucher", target_id: voucher.id, company_id: companyId, after: { year: body.year, amount }, ip: ipOf(c) });
+  return ok(c, { voucher, cit_payable: amount, year: body.year });
+});
+
+// GET /tncn/finalization?year= — Quyết toán thuế TNCN (05/QTT-TNCN, rút gọn):
+// tổng thuế TNCN đã khấu trừ trong năm = phát sinh Có TK 3335.
+taxRoutes.get("/tncn/finalization", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const q = parseQuery(c, yearSchema);
+  const from = `${q.year}-01-01`, to = `${q.year}-12-31`;
+  const t = await turnoverTotals(db, companyId, ["3335"], from, to);
+  const withheld = t.credit - t.debit; // dư Có (đã khấu trừ − đã nộp)
+  return ok(c, { year: q.year, tax_withheld: t.credit, tax_paid: t.debit, tax_payable: withheld });
+});
+
+// POST /payment — Giấy nộp tiền thuế: Nợ <TK thuế phải nộp 333x> / Có <nguồn 111/112>.
+const paymentSchema = z.object({
+  tax_account_id: z.string().min(1),      // 3331/3334/3335/3338...
+  source_account_id: z.string().min(1),   // 111/112
+  amount: money,
+  posting_date: z.string().regex(DATE_RE),
+  note: z.string().trim().max(500).nullable().optional(),
+});
+taxRoutes.post("/payment", requirePermission(RESOURCE, "post"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const body = await parseBody(c, paymentSchema);
+  await assertAccountsPostable(db, companyId, [body.tax_account_id, body.source_account_id]);
+  const voucher = await postSimpleJV(db, companyId, user.id, body.posting_date, body.tax_account_id, body.source_account_id, body.amount, body.note ?? "Nộp thuế vào ngân sách nhà nước");
+  await writeAudit(c.env.PLATFORM_DB, { action: "tax.payment", actor_user_id: user.id, target_type: "Voucher", target_id: voucher.id, company_id: companyId, after: { amount: body.amount }, ip: ipOf(c) });
+  return ok(c, { voucher, amount: body.amount });
 });
