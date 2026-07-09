@@ -75,7 +75,7 @@ const schema = z.object({
   parent_account_id: z.string().nullable(),
   is_group: z.boolean(),
   // Khối 3 (0025): chi tiết TK 1:1 MISA.
-  nature: z.enum(["", "debit", "credit", "dual"]),
+  nature: z.enum(["", "debit", "credit", "dual", "none"]),
   description: z.string(),
   is_foreign_currency: z.boolean(),
   english_name: z.string(),
@@ -91,6 +91,12 @@ type FormValues = z.infer<typeof schema>;
 const NATURES = [
   { value: "", label: "— Chọn —" }, { value: "debit", label: "Dư Nợ" },
   { value: "credit", label: "Dư Có" }, { value: "dual", label: "Lưỡng tính" },
+  { value: "none", label: "Không có số dư" },
+] as const;
+// Mức kiểm tra từng chiều theo dõi (giống MISA: chỉ cảnh báo vs bắt buộc nhập).
+const TRACK_MODES = [
+  { value: "warn", label: "Chỉ cảnh báo" },
+  { value: "required", label: "Bắt buộc" },
 ] as const;
 const TRACK_FLAGS: { key: keyof FormValues; label: string }[] = [
   { key: "track_party", label: "Đối tượng" }, { key: "track_cost_center", label: "Đối tượng THCP" },
@@ -158,6 +164,12 @@ export function AccountFormDialog({
     },
   });
 
+  // Mức kiểm tra từng chiều (JSON track_config) — state riêng ngoài RHF.
+  const [trackModes, setTrackModes] = useState<Record<string, string>>(() => {
+    try { return JSON.parse(str0("track_config") || "{}") as Record<string, string>; } catch { return {}; }
+  });
+  const setMode = (k: string, v: string) => setTrackModes((m) => ({ ...m, [k]: v }));
+
   const {
     register,
     control,
@@ -188,6 +200,10 @@ export function AccountFormDialog({
       track_purchase_contract: b01(values.track_purchase_contract), track_dept: b01(values.track_dept), track_cashflow: b01(values.track_cashflow),
       track_bank_account: b01(values.track_bank_account), track_project: b01(values.track_project), track_sales_contract: b01(values.track_sales_contract),
       track_expense_item: b01(values.track_expense_item), track_stat_code: b01(values.track_stat_code),
+      // Mức kiểm tra: chỉ lưu mode cho chiều đang bật (mặc định 'warn').
+      track_config: JSON.stringify(Object.fromEntries(
+        TRACK_FLAGS.filter((fl) => (values as Record<string, unknown>)[fl.key]).map((fl) => [fl.key, trackModes[fl.key] ?? "warn"]),
+      )),
     };
     setSubmitting(true);
     try {
@@ -197,7 +213,7 @@ export function AccountFormDialog({
           : await api.post<{ item: AccountLite }>("/accounts", payload);
       toast.success(mode === "edit" ? "Đã cập nhật tài khoản." : "Đã tạo tài khoản.");
       void qc.invalidateQueries({ queryKey: ["accounts"] });
-      if (addNew && mode === "create") reset(); // giữ mở, xóa form để thêm tiếp
+      if (addNew && mode === "create") { reset(); setTrackModes({}); } // giữ mở, xóa form để thêm tiếp
       else onSaved(res.item);
     } catch (e) {
       toast.error(accountErrorMessage(e));
@@ -209,7 +225,7 @@ export function AccountFormDialog({
   return (
     <SheetContent
       side="right"
-      style={{ display: "flex", flexDirection: "column", gap: 0, padding: 0, width: 480, maxWidth: "100vw", background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "13.5px" }}
+      style={{ display: "flex", flexDirection: "column", gap: 0, padding: 0, width: 560, maxWidth: "100vw", background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "13.5px" }}
     >
       {/* Header */}
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 16px", borderBottom: "1px solid var(--tk-border)", flex: "none" }}>
@@ -322,14 +338,22 @@ export function AccountFormDialog({
           {/* Theo dõi chi tiết theo (11 chiều) */}
           <div style={{ border: "1px solid var(--tk-border)", borderRadius: 9, padding: "10px 12px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 700, marginBottom: 8 }}>Theo dõi chi tiết theo</div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 12px" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 16px" }}>
               {TRACK_FLAGS.map((fl) => (
-                <Controller key={fl.key} control={control} name={fl.key} render={({ field }) => (
-                  <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: "pointer", fontSize: "12px", color: "var(--tk-text)" }}>
-                    <input type="checkbox" checked={!!field.value} onChange={(e) => field.onChange(e.target.checked)} style={{ width: 14, height: 14, accentColor: "var(--tk-primary)" }} />
-                    {fl.label}
-                  </label>
-                )} />
+                <Controller key={fl.key} control={control} name={fl.key} render={({ field }) => {
+                  const on = !!field.value;
+                  return (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: "12px", color: "var(--tk-text)", flex: 1, minWidth: 0 }}>
+                        <input type="checkbox" checked={on} onChange={(e) => field.onChange(e.target.checked)} style={{ width: 14, height: 14, accentColor: "var(--tk-primary)", flexShrink: 0 }} />
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{fl.label}</span>
+                      </label>
+                      <select value={trackModes[fl.key] ?? "warn"} disabled={!on} onChange={(e) => setMode(fl.key, e.target.value)} style={{ height: 27, width: 116, flexShrink: 0, border: "1px solid var(--tk-border)", borderRadius: 6, padding: "0 6px", fontSize: "11px", fontFamily: "inherit", background: "var(--tk-surface)", color: "var(--tk-text)", outline: "none", opacity: on ? 1 : 0.4, cursor: on ? "pointer" : "not-allowed" }}>
+                        {TRACK_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+                      </select>
+                    </div>
+                  );
+                }} />
               ))}
             </div>
           </div>

@@ -34,7 +34,7 @@ type AccountNode = {
   children?: AccountNode[];
 };
 type AccountsResponse = { items: AccountNode[]; tree?: AccountNode[] };
-const natureLabel = (v?: string | null): string => (v === "debit" ? "Dư Nợ" : v === "credit" ? "Dư Có" : v === "dual" ? "Lưỡng tính" : "—");
+const natureLabel = (v?: string | null): string => (v === "debit" ? "Dư Nợ" : v === "credit" ? "Dư Có" : v === "dual" ? "Lưỡng tính" : v === "none" ? "Không có số dư" : "—");
 
 const ROOT_TYPES = [
   { value: "Asset", label: "Tài sản" },

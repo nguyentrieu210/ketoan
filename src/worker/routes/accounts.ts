@@ -35,7 +35,7 @@ type AccountRow = {
   track_party: number | null; track_cost_center: number | null; track_sales_order: number | null;
   track_purchase_contract: number | null; track_dept: number | null; track_cashflow: number | null;
   track_bank_account: number | null; track_project: number | null; track_sales_contract: number | null;
-  track_expense_item: number | null; track_stat_code: number | null;
+  track_expense_item: number | null; track_stat_code: number | null; track_config: string | null;
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
@@ -48,6 +48,7 @@ const ACCOUNT_EXTRA = [
   "description", "english_name", "chinese_name", "korean_name", "nature", "is_foreign_currency",
   "track_party", "track_cost_center", "track_sales_order", "track_purchase_contract", "track_dept",
   "track_cashflow", "track_bank_account", "track_project", "track_sales_contract", "track_expense_item", "track_stat_code",
+  "track_config", // JSON mức kiểm tra từng chiều (warn/required) — 0026
 ] as const;
 
 const SELECT_COLS =
@@ -62,12 +63,13 @@ const accountExtraShape = {
   english_name: z.string().trim().max(255).nullable().optional(),
   chinese_name: z.string().trim().max(255).nullable().optional(),
   korean_name: z.string().trim().max(255).nullable().optional(),
-  nature: z.enum(["debit", "credit", "dual"]).nullable().optional(),
+  nature: z.enum(["debit", "credit", "dual", "none"]).nullable().optional(),
   is_foreign_currency: flag(),
   track_party: flag(), track_cost_center: flag(), track_sales_order: flag(),
   track_purchase_contract: flag(), track_dept: flag(), track_cashflow: flag(),
   track_bank_account: flag(), track_project: flag(), track_sales_contract: flag(),
   track_expense_item: flag(), track_stat_code: flag(),
+  track_config: z.string().max(2000).nullable().optional(), // JSON mức kiểm tra
 };
 
 function ipOf(c: { req: { header: (k: string) => string | undefined } }): string | null {
