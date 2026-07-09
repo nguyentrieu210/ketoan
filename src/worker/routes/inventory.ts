@@ -38,12 +38,22 @@ type ItemRow = {
   group_id: string | null; item_type: string | null; unit_id: string | null; sale_price: number | null;
   vat_rate: string | null; min_stock: number | null; revenue_account_id: string | null;
   track_inventory: number | null; specification: string | null; default_supplier_id: string | null;
+  // Khối 2 (0024): form VTHH 1:1 MISA — ngầm định TK + đơn giá/thuế + top fields.
+  default_warehouse_id: string | null; discount_account_id: string | null; sale_return_account_id: string | null;
+  sales_discount_account_id: string | null; fixed_purchase_price: number | null; last_purchase_price: number | null;
+  import_tax_rate: string | null; export_tax_rate: string | null; ckmh_rate: string | null; ttdb_group: string | null;
+  warranty_months: number | null; origin: string | null; purchase_desc: string | null; sale_desc: string | null;
+  special_type: string | null; tax_reduction: string | null;
   status: string; created_at: string; updated_at: string; deleted_at: string | null;
 };
-// Cột metadata Phase 3 — dùng chung SELECT + INSERT + UPDATE (không gồm 2 TK bắt buộc).
+// Cột metadata — dùng chung SELECT + INSERT + UPDATE (không gồm 2 TK bắt buộc kho/giá vốn).
 const ITEM_EXTRA = [
   "group_id", "item_type", "unit_id", "sale_price", "vat_rate", "min_stock",
   "revenue_account_id", "track_inventory", "specification", "default_supplier_id",
+  // Khối 2 (0024)
+  "default_warehouse_id", "discount_account_id", "sale_return_account_id", "sales_discount_account_id",
+  "fixed_purchase_price", "last_purchase_price", "import_tax_rate", "export_tax_rate", "ckmh_rate", "ttdb_group",
+  "warranty_months", "origin", "purchase_desc", "sale_desc", "special_type", "tax_reduction",
 ] as const;
 const ITEM_COLS =
   "id, company_id, code, name, unit, inventory_account_id, cogs_account_id, qty_on_hand, value_on_hand, " +
@@ -107,13 +117,8 @@ inventoryRoutes.get("/items", requirePermission(RESOURCE, "view"), async (c) => 
   return ok(c, { items, totals });
 });
 
-const createItemSchema = z.object({
-  code: z.string().trim().max(64).nullable().optional(),
-  name: z.string().trim().min(1).max(255),
-  unit: z.string().trim().max(32).nullable().optional(),
-  inventory_account_id: z.string().optional(),   // mặc định 156
-  cogs_account_id: z.string().optional(),        // mặc định 632
-  // Phase 3 metadata (đều optional)
+// Fragment scalar dùng chung create + update (đều optional/nullable) — khớp ITEM_EXTRA.
+const itemScalarShape = {
   group_id: z.string().trim().max(64).nullable().optional(),
   item_type: z.enum(["goods", "material", "tool", "finished", "service", "combo"]).nullable().optional(),
   unit_id: z.string().trim().max(64).nullable().optional(),
@@ -124,7 +129,91 @@ const createItemSchema = z.object({
   track_inventory: z.coerce.number().int().min(0).max(1).nullable().optional(),
   specification: z.string().trim().max(500).nullable().optional(),
   default_supplier_id: z.string().trim().max(64).nullable().optional(),
+  // Khối 2 (0024)
+  default_warehouse_id: z.string().trim().max(64).nullable().optional(),
+  discount_account_id: z.string().trim().max(64).nullable().optional(),
+  sale_return_account_id: z.string().trim().max(64).nullable().optional(),
+  sales_discount_account_id: z.string().trim().max(64).nullable().optional(),
+  fixed_purchase_price: z.coerce.number().int().min(0).nullable().optional(),
+  last_purchase_price: z.coerce.number().int().min(0).nullable().optional(),
+  import_tax_rate: z.string().trim().max(16).nullable().optional(),
+  export_tax_rate: z.string().trim().max(16).nullable().optional(),
+  ckmh_rate: z.string().trim().max(16).nullable().optional(),
+  ttdb_group: z.string().trim().max(128).nullable().optional(),
+  warranty_months: z.coerce.number().int().min(0).max(600).nullable().optional(),
+  origin: z.string().trim().max(128).nullable().optional(),
+  purchase_desc: z.string().trim().max(500).nullable().optional(),
+  sale_desc: z.string().trim().max(500).nullable().optional(),
+  special_type: z.string().trim().max(64).nullable().optional(),
+  tax_reduction: z.string().trim().max(64).nullable().optional(),
+};
+// Bảng con — chiết khấu bậc SL / ĐVT chuyển đổi / combo / multi-nhóm (replace-all).
+const childArraysShape = {
+  discount_tiers: z.array(z.object({
+    qty_from: z.coerce.number().min(0).nullable().optional(),
+    qty_to: z.coerce.number().min(0).nullable().optional(),
+    discount_pct: z.coerce.number().min(0).max(100).nullable().optional(),
+  })).max(50).optional(),
+  uom_conversions: z.array(z.object({
+    unit: z.string().trim().max(32).nullable().optional(),
+    ratio: z.coerce.number().min(0).nullable().optional(),
+  })).max(50).optional(),
+  combo_details: z.array(z.object({
+    component_item_id: z.string().trim().min(1).max(64),
+    qty: z.coerce.number().min(0).nullable().optional(),
+  })).max(200).optional(),
+  group_ids: z.array(z.string().trim().max(64)).max(20).optional(),
+};
+
+const createItemSchema = z.object({
+  code: z.string().trim().max(64).nullable().optional(),
+  name: z.string().trim().min(1).max(255),
+  unit: z.string().trim().max(32).nullable().optional(),
+  inventory_account_id: z.string().optional(),   // mặc định 156
+  cogs_account_id: z.string().optional(),        // mặc định 632
+  ...itemScalarShape,
+  ...childArraysShape,
 });
+
+/** Xây các statement thay-toàn-bộ bảng con của 1 hàng + sync group_id chính. */
+function itemChildStmts(
+  db: D1Database, companyId: string, itemId: string, now: string,
+  body: { discount_tiers?: unknown[]; uom_conversions?: unknown[]; combo_details?: unknown[]; group_ids?: string[] },
+): D1PreparedStatement[] {
+  const stmts: D1PreparedStatement[] = [];
+  if (body.discount_tiers !== undefined) {
+    stmts.push(db.prepare("DELETE FROM item_discount_tiers WHERE company_id = ? AND item_id = ?").bind(companyId, itemId));
+    for (const t of body.discount_tiers as Array<Record<string, unknown>>) {
+      stmts.push(db.prepare("INSERT INTO item_discount_tiers (id, company_id, item_id, qty_from, qty_to, discount_pct, created_at) VALUES (?,?,?,?,?,?,?)")
+        .bind(genId("dtr"), companyId, itemId, t.qty_from ?? null, t.qty_to ?? null, t.discount_pct ?? null, now));
+    }
+  }
+  if (body.uom_conversions !== undefined) {
+    stmts.push(db.prepare("DELETE FROM item_uom_conversions WHERE company_id = ? AND item_id = ?").bind(companyId, itemId));
+    for (const u of body.uom_conversions as Array<Record<string, unknown>>) {
+      if (!u.unit) continue;
+      stmts.push(db.prepare("INSERT INTO item_uom_conversions (id, company_id, item_id, unit, ratio, created_at) VALUES (?,?,?,?,?,?)")
+        .bind(genId("uom"), companyId, itemId, u.unit, u.ratio ?? null, now));
+    }
+  }
+  if (body.combo_details !== undefined) {
+    stmts.push(db.prepare("DELETE FROM combo_details WHERE company_id = ? AND combo_item_id = ?").bind(companyId, itemId));
+    for (const cd of body.combo_details as Array<Record<string, unknown>>) {
+      if (!cd.component_item_id) continue;
+      stmts.push(db.prepare("INSERT INTO combo_details (id, company_id, combo_item_id, component_item_id, qty, created_at) VALUES (?,?,?,?,?,?)")
+        .bind(genId("cbd"), companyId, itemId, cd.component_item_id, cd.qty ?? null, now));
+    }
+  }
+  if (body.group_ids !== undefined) {
+    stmts.push(db.prepare("DELETE FROM item_group_links WHERE company_id = ? AND item_id = ?").bind(companyId, itemId));
+    for (const gid of body.group_ids) {
+      if (!gid) continue;
+      stmts.push(db.prepare("INSERT INTO item_group_links (id, company_id, item_id, group_id, created_at) VALUES (?,?,?,?,?)")
+        .bind(genId("igl"), companyId, itemId, gid, now));
+    }
+  }
+  return stmts;
+}
 
 inventoryRoutes.post("/items", requirePermission(RESOURCE, "create"), async (c) => {
   const db = c.env.CUSTOMER_DB;
@@ -145,14 +234,91 @@ inventoryRoutes.post("/items", requirePermission(RESOURCE, "create"), async (c) 
   const id = genId("itm");
   const now = nowIso();
   const bodyRec = body as Record<string, unknown>;
+  // Nhóm chính = nhóm đầu trong multi-tag (giữ group_id đơn cho cột danh sách/báo cáo).
+  if (Array.isArray(body.group_ids) && body.group_ids.length) bodyRec.group_id = body.group_ids[0];
   const extraVals = ITEM_EXTRA.map((k) => bodyRec[k] ?? null);
-  await db.prepare(
-    `INSERT INTO inventory_items (id, company_id, code, name, unit, inventory_account_id, cogs_account_id, ${ITEM_EXTRA.join(", ")}, created_by, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,${ITEM_EXTRA.map(() => "?").join(",")},?,?,?)`,
-  ).bind(id, companyId, body.code ?? null, body.name, body.unit ?? null, invAcc, cogsAcc, ...extraVals, user.id, now, now).run();
+  const stmts: D1PreparedStatement[] = [
+    db.prepare(
+      `INSERT INTO inventory_items (id, company_id, code, name, unit, inventory_account_id, cogs_account_id, ${ITEM_EXTRA.join(", ")}, created_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,${ITEM_EXTRA.map(() => "?").join(",")},?,?,?)`,
+    ).bind(id, companyId, body.code ?? null, body.name, body.unit ?? null, invAcc, cogsAcc, ...extraVals, user.id, now, now),
+    ...itemChildStmts(db, companyId, id, now, body),
+  ];
+  await db.batch(stmts);
   const created = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ?`, id);
   await writeAudit(c.env.PLATFORM_DB, { action: "item.create", actor_user_id: user.id, target_type: "InventoryItem", target_id: id, company_id: companyId, after: created, ip: ipOf(c) });
   return ok(c, { item: created }, 201);
+});
+
+// ===========================================================================
+// GET /items/:id — chi tiết 1 hàng + bảng con (chiết khấu bậc / ĐVT quy đổi / combo / nhóm).
+// ===========================================================================
+inventoryRoutes.get("/items/:id", requirePermission(RESOURCE, "view"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const id = c.req.param("id");
+  const item = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, id, companyId);
+  if (!item) throw new ApiError("ITEM_NOT_FOUND", 404);
+  const discount_tiers = await all(db, "SELECT id, qty_from, qty_to, discount_pct FROM item_discount_tiers WHERE company_id = ? AND item_id = ? ORDER BY qty_from ASC, created_at ASC", companyId, id);
+  const uom_conversions = await all(db, "SELECT id, unit, ratio FROM item_uom_conversions WHERE company_id = ? AND item_id = ? ORDER BY created_at ASC", companyId, id);
+  const combo_details = await all(db, "SELECT id, component_item_id, qty FROM combo_details WHERE company_id = ? AND combo_item_id = ? ORDER BY created_at ASC", companyId, id);
+  const groups = await all<{ group_id: string }>(db, "SELECT group_id FROM item_group_links WHERE company_id = ? AND item_id = ? ORDER BY created_at ASC", companyId, id);
+  return ok(c, { item, discount_tiers, uom_conversions, combo_details, group_ids: groups.map((g) => g.group_id) });
+});
+
+// ===========================================================================
+// PUT /items/:id — sửa hàng (scalar + bảng con). NON-DESTRUCTIVE với tồn/GL (chỉ metadata).
+// ===========================================================================
+const updateItemSchema = z.object({
+  code: z.string().trim().max(64).nullable().optional(),
+  name: z.string().trim().min(1).max(255).optional(),
+  unit: z.string().trim().max(32).nullable().optional(),
+  inventory_account_id: z.string().optional(),
+  cogs_account_id: z.string().optional(),
+  ...itemScalarShape,
+  ...childArraysShape,
+}).refine((v) => Object.keys(v).length > 0, { message: "Không có trường nào để cập nhật." });
+
+inventoryRoutes.put("/items/:id", requirePermission(RESOURCE, "update"), async (c) => {
+  const db = c.env.CUSTOMER_DB;
+  const companyId = c.get("companyId");
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const before = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ? AND company_id = ? AND deleted_at IS NULL`, id, companyId);
+  if (!before) throw new ApiError("ITEM_NOT_FOUND", 404);
+  const body = await parseBody(c, updateItemSchema);
+  const bodyRec = body as Record<string, unknown>;
+
+  if (body.code !== undefined && body.code && body.code !== before.code) {
+    const dup = await one<{ id: string }>(db, "SELECT id FROM inventory_items WHERE company_id = ? AND code = ? AND deleted_at IS NULL AND id <> ?", companyId, body.code, id);
+    if (dup) throw new ApiError("UNIQUE_CONFLICT", 409, "Mã hàng đã tồn tại.");
+  }
+  // 2 TK bắt buộc: nếu đổi thì phải hạch toán được.
+  const accToCheck = [body.inventory_account_id, body.cogs_account_id].filter((x): x is string => !!x);
+  if (accToCheck.length) await assertAccountsPostable(db, companyId, accToCheck);
+  // Nhóm chính = nhóm đầu multi-tag (nếu gửi group_ids).
+  if (Array.isArray(body.group_ids)) bodyRec.group_id = body.group_ids[0] ?? null;
+
+  const now = nowIso();
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const put = (col: string, val: unknown) => { sets.push(`${col} = ?`); params.push(val); };
+  if (body.name !== undefined) put("name", body.name);
+  if (body.code !== undefined) put("code", body.code);
+  if (body.unit !== undefined) put("unit", body.unit);
+  if (body.inventory_account_id !== undefined) put("inventory_account_id", body.inventory_account_id);
+  if (body.cogs_account_id !== undefined) put("cogs_account_id", body.cogs_account_id);
+  for (const k of ITEM_EXTRA) if (bodyRec[k] !== undefined) put(k, bodyRec[k]);
+  put("updated_at", now);
+  params.push(id, companyId);
+
+  await db.batch([
+    db.prepare(`UPDATE inventory_items SET ${sets.join(", ")} WHERE id = ? AND company_id = ? AND deleted_at IS NULL`).bind(...params),
+    ...itemChildStmts(db, companyId, id, now, body),
+  ]);
+  const after = await one<ItemRow>(db, `SELECT ${ITEM_COLS} FROM inventory_items WHERE id = ?`, id);
+  await writeAudit(c.env.PLATFORM_DB, { action: "item.update", actor_user_id: user.id, target_type: "InventoryItem", target_id: id, company_id: companyId, before, after, ip: ipOf(c) });
+  return ok(c, { item: after });
 });
 
 // ===========================================================================

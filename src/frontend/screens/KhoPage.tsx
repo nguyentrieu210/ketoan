@@ -4,24 +4,30 @@ import { toast } from "sonner";
 import { api } from "@/lib/apiClient";
 import { useCompanyStore } from "@/stores/company";
 import { formatDateVN, todayIso, voucherErrorMessage } from "@/shared/format";
+import { Sheet } from "@/components/ui/sheet";
+import { ItemFormDialog, ITEM_TYPE_META, itemTypeLabel } from "@/components/forms/ItemFormDialog";
 
 /* ============================================================================
  * Kho (156) — tồn kho + nhập/xuất + thẻ kho. Bình quân gia quyền liên hoàn.
  *   GET/POST /inventory/items · POST /inventory/receipt|issue · GET /inventory/ledger
  * ========================================================================== */
 
-type Item = { id: string; code: string | null; name: string; unit: string | null; qty_on_hand: number; value_on_hand: number; avg_cost: number; sale_price?: number | null; item_type?: string | null; min_stock?: number | null };
+type Item = { id: string; code: string | null; name: string; unit: string | null; qty_on_hand: number; value_on_hand: number; avg_cost: number; sale_price?: number | null; item_type?: string | null; min_stock?: number | null; vat_rate?: string | null; tax_reduction?: string | null };
 type Account = { id: string; account_number: string | null; account_name: string; is_group: number; status: string; deleted_at: string | null };
 type Move = { id: string; move_type: string; posting_date: string; qty: number; unit_cost: number; value: number; qty_after: number; value_after: number; description: string | null };
 
 const fmt = (n: number): string => Math.round(Number(n) || 0).toLocaleString("vi-VN");
 const fmtQty = (n: number): string => (Number(n) || 0).toLocaleString("vi-VN", { maximumFractionDigits: 3 });
+const taxRedBadge = (v?: string | null): string | null => (v === "reduce_vat_8" ? "GTGT 8%" : v === "reduce_8" ? "Giảm 20%" : null);
 
 export default function KhoPage() {
   const qc = useQueryClient();
   const currentId = useCompanyStore((s) => s.currentId);
-  const [modal, setModal] = useState<null | "item" | "receipt" | "issue">(null);
+  const [modal, setModal] = useState<null | "receipt" | "issue">(null);
   const [ledgerItem, setLedgerItem] = useState<Item | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [itemForm, setItemForm] = useState<null | { mode: "create" | "edit"; itemId?: string; type: string }>(null);
+  const [stockFilter, setStockFilter] = useState<"all" | "low" | "out">("all");
 
   const itemsQuery = useQuery({
     queryKey: ["inv-items", currentId], enabled: !!currentId,
@@ -34,6 +40,13 @@ export default function KhoPage() {
   const accounts = useMemo(() => (accountsQuery.data?.items ?? []).filter((a) => a.is_group === 0 && a.status === "active" && !a.deleted_at), [accountsQuery.data]);
   const items = itemsQuery.data?.items ?? [];
   const refresh = () => void qc.invalidateQueries({ queryKey: ["inv-items", currentId] });
+  // Cảnh báo tồn (chỉ hàng theo dõi kho — bỏ dịch vụ/combo).
+  const tracks = (r: Item) => r.item_type !== "service" && r.item_type !== "combo";
+  const isLow = (r: Item) => tracks(r) && r.min_stock != null && r.qty_on_hand > 0 && r.qty_on_hand < r.min_stock;
+  const isOut = (r: Item) => tracks(r) && r.qty_on_hand <= 0;
+  const lowCount = items.filter(isLow).length;
+  const outCount = items.filter(isOut).length;
+  const visibleItems = items.filter((r) => stockFilter === "all" ? true : stockFilter === "low" ? isLow(r) : isOut(r));
 
   const th: React.CSSProperties = { position: "sticky", top: 0, padding: "7px 12px", borderBottom: "1px solid var(--tk-border)", background: "var(--tk-surface2)", textAlign: "left", fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)", whiteSpace: "nowrap" };
   const td: React.CSSProperties = { padding: "8px 12px", borderBottom: "1px solid var(--tk-border)", fontSize: "12.5px" };
@@ -46,12 +59,12 @@ export default function KhoPage() {
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <h2 style={{ fontSize: 17, fontWeight: 600, margin: 0 }}>Kho hàng hóa</h2>
           <div style={{ flex: 1 }} />
-          <button onClick={() => setModal("item")} style={btn("var(--tk-surface)", "var(--tk-text)")}>+ Tạo hàng hóa</button>
+          <button onClick={() => setPickerOpen(true)} style={btn("var(--tk-surface)", "var(--tk-text)")}>+ Thêm</button>
           <button onClick={() => setModal("receipt")} style={btn("var(--tk-surface)", "var(--tk-success)")}>↓ Nhập kho</button>
           <button onClick={() => setModal("issue")} style={btn("var(--tk-primary)", "#fff")}>↑ Xuất kho</button>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0,320px))", gap: 14, marginTop: 14 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0,1fr))", gap: 14, marginTop: 14 }}>
           <div style={{ background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, padding: "12px 16px", boxShadow: "var(--tk-shadow)" }}>
             <span style={{ fontSize: "12px", fontWeight: 500, color: "var(--tk-muted)" }}>Số mặt hàng</span>
             <div style={{ fontSize: 20, fontWeight: 600, marginTop: 4 }}>{items.length}</div>
@@ -60,38 +73,56 @@ export default function KhoPage() {
             <span style={{ fontSize: "12px", fontWeight: 500, color: "var(--tk-muted)" }}>Tổng giá trị tồn kho (TK 156)</span>
             <div style={{ fontSize: 20, fontWeight: 600, color: "var(--tk-primary)", fontVariantNumeric: "tabular-nums", marginTop: 4 }}>{fmt(itemsQuery.data?.totals.value ?? 0)}</div>
           </div>
+          <button onClick={() => setStockFilter((s) => (s === "low" ? "all" : "low"))} style={{ textAlign: "left", cursor: "pointer", fontFamily: "inherit", background: stockFilter === "low" ? "var(--tk-warning-soft, rgba(245,158,11,.12))" : "var(--tk-surface)", border: `1px solid ${stockFilter === "low" ? "var(--tk-warning)" : "var(--tk-border)"}`, borderRadius: 10, padding: "12px 16px", boxShadow: "var(--tk-shadow)" }}>
+            <span style={{ fontSize: "12px", fontWeight: 500, color: "var(--tk-warning)" }}>Hàng hóa sắp hết</span>
+            <div style={{ fontSize: 20, fontWeight: 700, color: "var(--tk-warning)", marginTop: 4 }}>{lowCount}</div>
+          </button>
+          <button onClick={() => setStockFilter((s) => (s === "out" ? "all" : "out"))} style={{ textAlign: "left", cursor: "pointer", fontFamily: "inherit", background: stockFilter === "out" ? "var(--tk-danger-soft, rgba(239,68,68,.12))" : "var(--tk-surface)", border: `1px solid ${stockFilter === "out" ? "var(--tk-danger)" : "var(--tk-border)"}`, borderRadius: 10, padding: "12px 16px", boxShadow: "var(--tk-shadow)" }}>
+            <span style={{ fontSize: "12px", fontWeight: 500, color: "var(--tk-danger)" }}>Hàng hóa hết hàng</span>
+            <div style={{ fontSize: 20, fontWeight: 700, color: "var(--tk-danger)", marginTop: 4 }}>{outCount}</div>
+          </button>
         </div>
 
         <div style={{ marginTop: 14, background: "var(--tk-surface)", border: "1px solid var(--tk-border)", borderRadius: 10, boxShadow: "var(--tk-shadow)", overflow: "hidden" }}>
           <div style={{ overflow: "auto", maxHeight: "calc(100vh - 340px)" }}>
             <table style={{ width: "100%", minWidth: 860, borderCollapse: "separate", borderSpacing: 0 }}>
               <thead><tr>
-                <th style={th}>Mã</th><th style={th}>Tên hàng hóa</th><th style={th}>ĐVT</th>
+                <th style={th}>Mã</th><th style={th}>Tên hàng hóa</th><th style={th}>Tính chất</th><th style={th}>ĐVT</th><th style={th}>Giảm thuế</th>
                 <th style={{ ...th, textAlign: "right" }}>Giá bán</th>
                 <th style={{ ...th, textAlign: "right" }}>Tồn SL</th><th style={{ ...th, textAlign: "right" }}>Đơn giá BQ</th><th style={{ ...th, textAlign: "right" }}>Giá trị tồn</th>
+                <th style={{ ...th, width: 70, textAlign: "center" }}>Chức năng</th>
               </tr></thead>
               <tbody>
-                {itemsQuery.isLoading && <tr><td colSpan={7} style={{ padding: 24, textAlign: "center", color: "var(--tk-faint)" }}>Đang tải…</td></tr>}
-                {items.length === 0 && !itemsQuery.isLoading && <tr><td colSpan={7} style={{ padding: 30, textAlign: "center" }}><div style={{ fontSize: "12.5px", fontWeight: 600 }}>Chưa có hàng hóa</div><button onClick={() => setModal("item")} style={{ marginTop: 10, height: 30, padding: "0 14px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>+ Tạo hàng hóa</button></td></tr>}
-                {items.map((r) => {
-                  const below = r.min_stock != null && r.qty_on_hand < r.min_stock;
+                {itemsQuery.isLoading && <tr><td colSpan={10} style={{ padding: 24, textAlign: "center", color: "var(--tk-faint)" }}>Đang tải…</td></tr>}
+                {visibleItems.length === 0 && !itemsQuery.isLoading && <tr><td colSpan={10} style={{ padding: 30, textAlign: "center" }}><div style={{ fontSize: "12.5px", fontWeight: 600 }}>{stockFilter === "all" ? "Chưa có hàng hóa" : "Không có hàng hóa phù hợp bộ lọc"}</div>{stockFilter === "all" ? <button onClick={() => setPickerOpen(true)} style={{ marginTop: 10, height: 30, padding: "0 14px", border: "none", borderRadius: 7, background: "var(--tk-primary)", color: "#fff", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>+ Thêm hàng hóa</button> : <button onClick={() => setStockFilter("all")} style={{ marginTop: 10, height: 30, padding: "0 14px", border: "1px solid var(--tk-border)", borderRadius: 7, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>Bỏ lọc</button>}</td></tr>}
+                {visibleItems.map((r) => {
+                  const below = isLow(r);
+                  const redBadge = taxRedBadge(r.tax_reduction);
                   return (
                   <tr key={r.id} className="tk-row" style={{ cursor: "pointer" }} onClick={() => setLedgerItem(r)}>
                     <td style={{ ...td, fontWeight: 600, color: "var(--tk-primary)" }}>{r.code ?? "—"}</td>
-                    <td style={{ ...td, fontWeight: 500 }}>{r.name}{r.item_type === "service" && <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 600, color: "var(--tk-muted)", border: "1px solid var(--tk-border)", borderRadius: 4, padding: "0 5px" }}>DV</span>}</td>
+                    <td style={{ ...td, fontWeight: 500 }}>{r.name}</td>
+                    <td style={{ ...td, color: "var(--tk-muted)" }}>{itemTypeLabel(r.item_type)}</td>
                     <td style={{ ...td, color: "var(--tk-muted)" }}>{r.unit ?? "—"}</td>
+                    <td style={td}>{redBadge ? <span style={{ fontSize: 10, fontWeight: 600, color: "var(--tk-success)", background: "var(--tk-success-soft)", borderRadius: 4, padding: "1px 6px" }}>{redBadge}</span> : "—"}</td>
                     <td style={tdNum}>{r.sale_price ? fmt(r.sale_price) : "—"}</td>
-                    <td style={{ ...tdNum, fontWeight: 600, color: below ? "var(--tk-warning)" : undefined }} title={below ? "Dưới tồn tối thiểu" : undefined}>{fmtQty(r.qty_on_hand)}{below && " ⚠"}</td>
+                    <td style={{ ...tdNum, fontWeight: 600, color: isOut(r) ? "var(--tk-danger)" : below ? "var(--tk-warning)" : undefined }} title={isOut(r) ? "Hết hàng" : below ? "Dưới tồn tối thiểu" : undefined}>{fmtQty(r.qty_on_hand)}{isOut(r) ? " ⛔" : below ? " ⚠" : ""}</td>
                     <td style={tdNum}>{fmt(r.avg_cost)}</td>
                     <td style={{ ...tdNum, fontWeight: 600, color: "var(--tk-primary)" }}>{fmt(r.value_on_hand)}</td>
+                    <td style={{ ...td, textAlign: "center" }} onClick={(e) => e.stopPropagation()}>
+                      <button onClick={() => setItemForm({ mode: "edit", itemId: r.id, type: r.item_type ?? "goods" })} title="Sửa" style={{ width: 28, height: 28, border: "none", borderRadius: 6, background: "transparent", color: "var(--tk-muted)", cursor: "pointer" }}>
+                        <svg viewBox="0 0 20 20" width={15} height={15} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round"><path d="M12.5 4.5l3 3M4 16l1-3.5 8-8 3 3-8 8L4 16z" /></svg>
+                      </button>
+                    </td>
                   </tr>
                   );
                 })}
               </tbody>
-              {items.length > 0 && (
+              {visibleItems.length > 0 && (
                 <tfoot><tr style={{ background: "var(--tk-surface2)" }}>
-                  <td style={{ ...td, fontWeight: 700 }} colSpan={5}>Tổng giá trị tồn kho</td>
+                  <td style={{ ...td, fontWeight: 700 }} colSpan={8}>Tổng giá trị tồn kho</td>
                   <td style={{ ...tdNum, fontWeight: 700, color: "var(--tk-primary)" }}>{fmt(itemsQuery.data?.totals.value ?? 0)}</td>
+                  <td style={td} />
                 </tr></tfoot>
               )}
             </table>
@@ -100,9 +131,23 @@ export default function KhoPage() {
         </div>
       </div>
 
-      {modal === "item" && <ItemForm onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
       {modal === "receipt" && <ReceiptForm items={items} accounts={accounts} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
       {modal === "issue" && <IssueForm items={items} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
+
+      {pickerOpen && <ItemTypePicker onPick={(type) => { setPickerOpen(false); setItemForm({ mode: "create", type }); }} onClose={() => setPickerOpen(false)} />}
+
+      <Sheet open={!!itemForm} onOpenChange={(o) => { if (!o) setItemForm(null); }}>
+        {itemForm && (
+          <ItemFormDialog
+            mode={itemForm.mode}
+            itemId={itemForm.itemId}
+            initialType={itemForm.type}
+            onBackToPicker={itemForm.mode === "create" ? () => { setItemForm(null); setPickerOpen(true); } : undefined}
+            onClose={() => setItemForm(null)}
+            onSaved={(addNew) => { refresh(); if (!addNew) setItemForm(null); }}
+          />
+        )}
+      </Sheet>
 
       {ledgerItem && <LedgerModal item={ledgerItem} onClose={() => setLedgerItem(null)} />}
     </div>
@@ -129,77 +174,23 @@ function Footer({ onClose, onSubmit, busy, label }: { onClose: () => void; onSub
 const toInt = (s: string) => Math.round(Number(String(s).replace(/[^\d]/g, "")) || 0);
 const toNum = (s: string) => Number(String(s).replace(/[^\d.]/g, "")) || 0;
 
-const ITEM_TYPES = [
-  { value: "goods", label: "Hàng hóa" }, { value: "material", label: "Nguyên vật liệu" },
-  { value: "tool", label: "Công cụ dụng cụ" }, { value: "finished", label: "Thành phẩm" },
-  { value: "service", label: "Dịch vụ" }, { value: "combo", label: "Combo" },
-];
-const VAT_RATES = [
-  { value: "", label: "—" }, { value: "0", label: "0%" }, { value: "5", label: "5%" },
-  { value: "8", label: "8%" }, { value: "10", label: "10%" }, { value: "kct", label: "Không chịu thuế" },
-];
-
-function ItemForm({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const currentId = useCompanyStore((s) => s.currentId);
-  const [code, setCode] = useState(""); const [name, setName] = useState(""); const [unit, setUnit] = useState(""); const [busy, setBusy] = useState(false);
-  const [itemType, setItemType] = useState("goods"); const [groupId, setGroupId] = useState(""); const [salePrice, setSalePrice] = useState("");
-  const [vatRate, setVatRate] = useState(""); const [minStock, setMinStock] = useState(""); const [spec, setSpec] = useState("");
-  // Gợi ý ĐVT từ danh mục /units (đợt Danh mục 2) — datalist: vẫn cho gõ tự do, lưu text như cũ (non-destructive).
-  const unitsQuery = useQuery({
-    queryKey: ["units", currentId], enabled: !!currentId,
-    queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/units", { status: "active", limit: 500 }),
-  });
-  const units = unitsQuery.data?.items ?? [];
-  const groupsQuery = useQuery({
-    queryKey: ["item-groups", currentId], enabled: !!currentId, retry: false,
-    queryFn: () => api.get<{ items: Array<{ id: string; code: string; name: string }> }>("/item-groups", { status: "active", limit: 500 }),
-  });
-  const groups = groupsQuery.data?.items ?? [];
-  const isService = itemType === "service";
-  async function submit() {
-    if (!name.trim()) return toast.error("Chưa nhập tên hàng.");
-    setBusy(true);
-    try {
-      await api.post("/inventory/items", {
-        code: code.trim() || null, name: name.trim(), unit: unit.trim() || null,
-        item_type: itemType, group_id: groupId || null,
-        sale_price: toInt(salePrice) || null, vat_rate: vatRate || null,
-        min_stock: toNum(minStock) || null, specification: spec.trim() || null,
-        track_inventory: isService ? 0 : 1,
-      });
-      toast.success("Đã tạo hàng hóa."); onDone();
-    }
-    catch (e) { toast.error(voucherErrorMessage(e, "Không tạo được.")); } finally { setBusy(false); }
-  }
+/** Picker "Chọn tính chất hàng hóa dịch vụ" (6 lựa chọn) — mở trước khi vào ItemFormDialog. */
+function ItemTypePicker({ onPick, onClose }: { onPick: (type: string) => void; onClose: () => void }) {
   return (
-    <Overlay onClose={onClose} w={560}>
-      <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 14 }}>Tạo hàng hóa / vật tư</div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <div><label style={labelS}>Mã hàng</label><input value={code} onChange={(e) => setCode(e.target.value)} placeholder="VD: HH001" style={inputS} /></div>
-        <div>
-          <label style={labelS}>Đơn vị tính</label>
-          <input list="kho-units" value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="cái, kg, m…" style={inputS} />
-          <datalist id="kho-units">{units.map((u) => <option key={u.id} value={u.code}>{u.name}</option>)}</datalist>
-        </div>
-        <div style={{ gridColumn: "span 2" }}><label style={labelS}>Tên hàng hóa *</label><input value={name} onChange={(e) => setName(e.target.value)} style={inputS} /></div>
-        <div>
-          <label style={labelS}>Tính chất</label>
-          <select value={itemType} onChange={(e) => setItemType(e.target.value)} style={inputS}>{ITEM_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select>
-        </div>
-        <div>
-          <label style={labelS}>Nhóm hàng</label>
-          <select value={groupId} onChange={(e) => setGroupId(e.target.value)} style={inputS}><option value="">— Không —</option>{groups.map((g) => <option key={g.id} value={g.id}>{g.code} - {g.name}</option>)}</select>
-        </div>
-        <div><label style={labelS}>Đơn giá bán</label><input value={salePrice} onChange={(e) => setSalePrice(e.target.value)} placeholder="0" style={{ ...inputS, textAlign: "right", fontVariantNumeric: "tabular-nums" }} /></div>
-        <div>
-          <label style={labelS}>Thuế GTGT</label>
-          <select value={vatRate} onChange={(e) => setVatRate(e.target.value)} style={inputS}>{VAT_RATES.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}</select>
-        </div>
-        {!isService && <div><label style={labelS}>Tồn tối thiểu</label><input value={minStock} onChange={(e) => setMinStock(e.target.value)} placeholder="0" style={{ ...inputS, textAlign: "right", fontVariantNumeric: "tabular-nums" }} /></div>}
-        <div style={{ gridColumn: isService ? "span 2" : "auto" }}><label style={labelS}>Quy cách / mô tả</label><input value={spec} onChange={(e) => setSpec(e.target.value)} style={inputS} /></div>
+    <Overlay onClose={onClose} w={640}>
+      <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>Chọn tính chất hàng hóa, dịch vụ</div>
+      <div style={{ fontSize: "12px", color: "var(--tk-faint)", marginBottom: 14 }}>Chọn loại để mở form khai báo phù hợp.</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+        {ITEM_TYPE_META.map((t) => (
+          <button key={t.value} onClick={() => onPick(t.value)} style={{ textAlign: "left", cursor: "pointer", fontFamily: "inherit", border: "1px solid var(--tk-border)", borderRadius: 10, padding: "12px 14px", background: "var(--tk-surface)", display: "flex", flexDirection: "column", gap: 3 }} className="tk-hv2">
+            <span style={{ fontSize: "13.5px", fontWeight: 700, color: "var(--tk-primary)" }}>{t.label}</span>
+            <span style={{ fontSize: "11.5px", color: "var(--tk-muted)", lineHeight: 1.4 }}>{t.desc}</span>
+          </button>
+        ))}
       </div>
-      <div style={{ marginTop: 8, fontSize: "11px", color: "var(--tk-faint)" }}>Mặc định TK kho 156, giá vốn 632. Dịch vụ không theo dõi tồn kho. ĐVT/Nhóm gợi ý từ Danh mục.</div>
-      <Footer onClose={onClose} onSubmit={submit} busy={busy} label="Tạo" />
+      <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 16 }}>
+        <button onClick={onClose} style={{ height: 34, padding: "0 16px", border: "1px solid var(--tk-border)", borderRadius: 8, background: "var(--tk-surface)", color: "var(--tk-text)", fontSize: "12.5px", fontWeight: 500, cursor: "pointer" }}>Đóng</button>
+      </div>
     </Overlay>
   );
 }
