@@ -33,6 +33,7 @@ export const NAV_ITEMS: NavItem[] = [
   { key: "tools", label: "Công cụ dụng cụ", to: "/cong-cu-dung-cu", d: "M13.5 3a3.8 3.8 0 00-3.6 5L3.4 14.5 5.5 16.6l6.5-6.5a3.8 3.8 0 005-3.6L14.6 8.9 11.1 5.4z" },
   { key: "assets", label: "Tài sản cố định", to: "/tai-san-co-dinh", d: "M4 17V3.5h8V17M7.3 6.5h.1M7.3 9.5h.1M12 17V9.5h4V17M2.5 17h15" },
   { key: "payroll", label: "Tiền lương", to: "/tien-luong", d: "M7.5 8.8a2.6 2.6 0 100-5.2 2.6 2.6 0 000 5.2zM2.5 16.5a5 5 0 0110 0M12.8 4a2.6 2.6 0 010 4.5M14.3 11.7a5 5 0 013.2 4.8" },
+  { key: "timesheet", label: "Chấm công", to: "/cham-cong", d: "M5 2.5h10V17H5zM8 6h5M8 9h5M8 12h3M6.5 2.5v2M13.5 2.5v2" },
   { key: "tax", label: "Thuế", to: "/thue", d: "M4.5 15.5l11-11M6.8 8.2a1.6 1.6 0 100-3.2 1.6 1.6 0 000 3.2zM13.2 15a1.6 1.6 0 100-3.2 1.6 1.6 0 000 3.2z" },
   { key: "costing", label: "Giá thành", to: "/gia-thanh", d: "M10 2.5L17.5 6 10 9.5 2.5 6zM2.5 10L10 13.5 17.5 10M2.5 14L10 17.5 17.5 14" },
   { key: "general", label: "Tổng hợp", to: "/so-cai", d: "M10 4.8C8.6 3.6 6.4 3.3 4 3.3v12.4c2.4 0 4.6.3 6 1.5 1.4-1.2 3.6-1.5 6-1.5V3.3c-2.4 0-4.6.3-6 1.5zM10 4.8v12.4" },

@@ -24,6 +24,7 @@ const HUB_GROUPS: Array<{ name: string; items: string[] }> = [
   { name: "Ngân hàng", items: ["Ngân hàng", "Tài khoản ngân hàng"] },
   { name: "Cơ cấu tổ chức", items: ["Phòng ban"] },
   { name: "Tài sản", items: ["Loại tài sản cố định", "Loại công cụ dụng cụ"] },
+  { name: "Tiền lương", items: ["Ký hiệu chấm công"] },
   { name: "Khác", items: ["Điều khoản thanh toán", "Loại tiền", "Mã thống kê", "Mục thu / chi", "Hợp đồng"] },
 ];
 
@@ -32,6 +33,7 @@ const ROUTED: Record<string, string> = {
   "Hệ thống tài khoản": "/danh-muc/tai-khoan",
   "Tài khoản ngầm định": "/danh-muc/tai-khoan-ngam-dinh",
   "Tài khoản kết chuyển": "/danh-muc/tai-khoan-ket-chuyen",
+  "Ký hiệu chấm công": "/danh-muc/ky-hieu-cham-cong",
   "Khách hàng": "/danh-muc/doi-tuong?type=customer",
   "Nhà cung cấp": "/danh-muc/doi-tuong?type=supplier",
   "Nhân viên": "/danh-muc/doi-tuong?type=employee",

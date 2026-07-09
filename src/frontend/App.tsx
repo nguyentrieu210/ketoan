@@ -29,6 +29,7 @@ import AssetsPage from "@/screens/AssetsPage";
 import KhoPage from "@/screens/KhoPage";
 import TamUngPage from "@/screens/TamUngPage";
 import PayrollPage from "@/screens/PayrollPage";
+import ChamCongPage from "@/screens/ChamCongPage";
 import GiaThanhPage from "@/screens/GiaThanhPage";
 import QuanLyHoaDonPage from "@/screens/QuanLyHoaDonPage";
 import NganSachPage from "@/screens/NganSachPage";
@@ -42,7 +43,7 @@ import {
   ProjectTypesPage, BanksPage, DepartmentsPage, FixedAssetCategoriesPage, ToolCategoriesPage,
   PaymentTermsPage, StatisticsCodesPage, CashflowCategoriesPage,
   UnitsPage, ExpenseItemsPage, CurrenciesPage,
-  DefaultAccountsPage, TransferRulesPage,
+  DefaultAccountsPage, TransferRulesPage, TimesheetSymbolsPage,
 } from "@/screens/danhMucLookupScreens";
 
 export default function App() {
@@ -102,6 +103,8 @@ export default function App() {
         <Route path="/kho" element={<KhoPage />} />
         <Route path="/tam-ung" element={<TamUngPage />} />
         <Route path="/tien-luong" element={<PayrollPage />} />
+        <Route path="/cham-cong" element={<ChamCongPage />} />
+        <Route path="/danh-muc/ky-hieu-cham-cong" element={<TimesheetSymbolsPage />} />
         <Route path="/gia-thanh" element={<GiaThanhPage />} />
         <Route path="/ngan-sach" element={<NganSachPage />} />
         <Route path="/phan-tich-tai-chinh" element={<PhanTichPage />} />

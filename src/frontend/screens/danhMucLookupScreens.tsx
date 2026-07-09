@@ -168,6 +168,18 @@ export const TransferRulesPage = () => (
   />
 );
 
+export const TimesheetSymbolsPage = () => (
+  <SimpleLookupPage
+    title="Ký hiệu chấm công" crumb="Ký hiệu chấm công" apiPath="/timesheet-symbols" queryKey="timesheet-symbols" codeLabel="Ký hiệu"
+    fields={[
+      { key: "pay_rate", label: "Tỷ lệ hưởng lương (%×100, vd 10000 = 100%)", kind: "number" },
+      { key: "is_half_day", label: "Là nửa ngày", kind: "checkbox" },
+      { key: "is_default", label: "Ký hiệu mặc định (đủ công)", kind: "checkbox" },
+    ]}
+    emptyHint="Ký hiệu chấm công (+, P, KL, Ô, H…) + tỷ lệ hưởng lương. Nạp bộ chuẩn qua API /timesheet-symbols/seed-defaults."
+  />
+);
+
 export const CurrenciesPage = () => (
   <SimpleLookupPage
     title="Loại tiền" crumb="Loại tiền" apiPath="/currencies" queryKey="currencies" codeLabel="Mã tiền tệ"
