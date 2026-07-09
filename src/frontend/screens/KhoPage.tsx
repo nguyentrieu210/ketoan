@@ -23,7 +23,7 @@ const taxRedBadge = (v?: string | null): string | null => (v === "reduce_vat_8" 
 export default function KhoPage() {
   const qc = useQueryClient();
   const currentId = useCompanyStore((s) => s.currentId);
-  const [modal, setModal] = useState<null | "receipt" | "issue" | "transfer" | "stocktake">(null);
+  const [modal, setModal] = useState<null | "receipt" | "issue" | "transfer" | "stocktake" | "assemble">(null);
   const [ledgerItem, setLedgerItem] = useState<Item | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [itemForm, setItemForm] = useState<null | { mode: "create" | "edit"; itemId?: string; type: string }>(null);
@@ -64,6 +64,7 @@ export default function KhoPage() {
           <button onClick={() => setModal("issue")} style={btn("var(--tk-primary)", "#fff")}>↑ Xuất kho</button>
           <button onClick={() => setModal("transfer")} style={btn("var(--tk-surface)", "var(--tk-text)")}>⇄ Chuyển kho</button>
           <button onClick={() => setModal("stocktake")} style={btn("var(--tk-surface)", "var(--tk-text)")}>☑ Kiểm kê</button>
+          <button onClick={() => setModal("assemble")} style={btn("var(--tk-surface)", "var(--tk-text)")}>⚙ Lắp ráp</button>
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0,1fr))", gap: 14, marginTop: 14 }}>
@@ -137,6 +138,7 @@ export default function KhoPage() {
       {modal === "issue" && <IssueForm items={items} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
       {modal === "transfer" && <TransferForm items={items} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
       {modal === "stocktake" && <StocktakeForm items={items} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
+      {modal === "assemble" && <AssembleForm items={items} onClose={() => setModal(null)} onDone={() => { setModal(null); refresh(); }} />}
 
       {pickerOpen && <ItemTypePicker onPick={(type) => { setPickerOpen(false); setItemForm({ mode: "create", type }); }} onClose={() => setPickerOpen(false)} />}
 
@@ -383,6 +385,59 @@ function StocktakeForm({ items, onClose, onDone }: { items: Item[]; onClose: () 
       )}
       <div style={{ marginTop: 8, fontSize: "12px", color: "var(--tk-muted)" }}>Thừa: Nợ TK kho / Có 3381. Thiếu: Nợ 1381 / Có TK kho. Chỉ mặt hàng nhập số đếm mới được xử lý.</div>
       <Footer onClose={onClose} onSubmit={submit} busy={busy} label="Ghi sổ kiểm kê" />
+    </Overlay>
+  );
+}
+
+/** Lắp ráp / tháo dỡ (doc 53 §5) — BOM nhập tay: linh kiện → thành phẩm (và ngược). */
+function AssembleForm({ items, onClose, onDone }: { items: Item[]; onClose: () => void; onDone: () => void }) {
+  const [mode, setMode] = useState<"assemble" | "disassemble">("assemble");
+  const [productId, setProductId] = useState(""); const [qty, setQty] = useState(""); const [date, setDate] = useState(todayIso()); const [busy, setBusy] = useState(false);
+  const [rows, setRows] = useState<Array<{ item_id: string; qty_per_unit: string }>>([{ item_id: "", qty_per_unit: "" }]);
+  const setRow = (i: number, patch: Partial<{ item_id: string; qty_per_unit: string }>) => setRows((a) => a.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  async function submit() {
+    if (!productId) return toast.error("Chưa chọn thành phẩm.");
+    if (toNum(qty) <= 0) return toast.error("Số lượng > 0.");
+    const components = rows.filter((r) => r.item_id && toNum(r.qty_per_unit) > 0).map((r) => ({ item_id: r.item_id, qty_per_unit: toNum(r.qty_per_unit) }));
+    if (components.length === 0) return toast.error("Thêm ít nhất 1 linh kiện.");
+    setBusy(true);
+    try {
+      await api.post(`/inventory/${mode === "assemble" ? "assemble" : "disassemble"}`, { product_item_id: productId, qty: toNum(qty), posting_date: date, components });
+      toast.success(mode === "assemble" ? "Đã lắp ráp (xuất linh kiện → nhập thành phẩm)." : "Đã tháo dỡ (xuất thành phẩm → nhập linh kiện).");
+      onDone();
+    } catch (e) { toast.error(voucherErrorMessage(e, "Không thực hiện được.")); } finally { setBusy(false); }
+  }
+  return (
+    <Overlay onClose={onClose} w={600}>
+      <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 12 }}>Lắp ráp / Tháo dỡ</div>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        {[["assemble", "Lắp ráp (linh kiện → TP)"], ["disassemble", "Tháo dỡ (TP → linh kiện)"]].map(([m, l]) => (
+          <button key={m} onClick={() => setMode(m as "assemble" | "disassemble")} style={{ height: 32, padding: "0 12px", border: `1px solid ${mode === m ? "var(--tk-primary)" : "var(--tk-border)"}`, borderRadius: 7, background: mode === m ? "var(--tk-primary-soft)" : "var(--tk-surface)", color: mode === m ? "var(--tk-primary)" : "var(--tk-text)", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}>{l}</button>
+        ))}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 10 }}>
+        <div><label style={labelS}>Thành phẩm *</label><select value={productId} onChange={(e) => setProductId(e.target.value)} style={inputS}><option value="">— Chọn —</option>{items.map((i) => <option key={i.id} value={i.id}>{i.code ? i.code + " - " : ""}{i.name}</option>)}</select></div>
+        <div><label style={labelS}>Số lượng *</label><input value={qty} onChange={(e) => setQty(e.target.value)} style={{ ...inputS, textAlign: "right" }} /></div>
+        <div><label style={labelS}>Ngày</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={inputS} /></div>
+      </div>
+      <div style={{ marginTop: 12, fontSize: "12px", fontWeight: 600, color: "var(--tk-muted)" }}>Linh kiện (định mức / 1 thành phẩm)</div>
+      <div style={{ marginTop: 6, border: "1px solid var(--tk-border)", borderRadius: 8, overflow: "hidden" }}>
+        <table style={{ width: "100%", borderCollapse: "separate", borderSpacing: 0, fontSize: "12.5px" }}>
+          <thead><tr>{["Linh kiện", "Định mức/1 TP", ""].map((h, i) => <th key={i} style={{ padding: "6px 8px", background: "var(--tk-surface2)", borderBottom: "1px solid var(--tk-border)", textAlign: i === 1 ? "right" : "left", fontSize: "11px", fontWeight: 600, color: "var(--tk-muted)" }}>{h}</th>)}</tr></thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                <td style={{ padding: "3px 6px", borderBottom: "1px solid var(--tk-border)" }}><select value={r.item_id} onChange={(e) => setRow(i, { item_id: e.target.value })} style={{ ...inputS, height: 30, border: "1px solid transparent" }}><option value="">— Chọn linh kiện —</option>{items.filter((x) => x.id !== productId).map((x) => <option key={x.id} value={x.id}>{x.code ? x.code + " - " : ""}{x.name}</option>)}</select></td>
+                <td style={{ padding: "3px 6px", borderBottom: "1px solid var(--tk-border)" }}><input value={r.qty_per_unit} onChange={(e) => setRow(i, { qty_per_unit: e.target.value })} style={{ ...inputS, height: 30, textAlign: "right", border: "1px solid transparent" }} /></td>
+                <td style={{ padding: "3px 6px", borderBottom: "1px solid var(--tk-border)", textAlign: "center" }}><button onClick={() => setRows((a) => a.filter((_, j) => j !== i))} style={{ width: 22, height: 22, border: "none", borderRadius: 5, background: "transparent", color: "var(--tk-faint)", cursor: "pointer", fontSize: 15 }}>×</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <button onClick={() => setRows((a) => [...a, { item_id: "", qty_per_unit: "" }])} style={{ marginTop: 8, height: 28, padding: "0 11px", border: "1px dashed var(--tk-border2)", borderRadius: 6, background: "transparent", color: "var(--tk-primary)", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>+ Thêm linh kiện</button>
+      <div style={{ marginTop: 10, fontSize: "11.5px", color: "var(--tk-faint)" }}>{mode === "assemble" ? "Xuất linh kiện theo BQGQ → nhập thành phẩm = tổng giá trị linh kiện (Nợ TK kho TP / Có TK kho linh kiện)." : "Xuất thành phẩm theo BQGQ → nhập lại linh kiện, phân bổ giá trị theo tỷ trọng định mức."}</div>
+      <Footer onClose={onClose} onSubmit={submit} busy={busy} label={mode === "assemble" ? "Lắp ráp" : "Tháo dỡ"} />
     </Overlay>
   );
 }
